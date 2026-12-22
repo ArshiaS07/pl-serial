@@ -1,0 +1,37 @@
+# File checks and all workflow presets that do not require hardware.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - run: uvx pre-commit run --all-files --show-diff-on-failure
+
+  build:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [host, host-clang, host-tsan, cortex-m4, avr, avr-sim, tidy]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-arm-none-eabi gcc-avr avr-libc simavr
+          uv tool install clang-tidy==22.1.8
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - run: cmake --workflow --preset ${{ matrix.preset }}
