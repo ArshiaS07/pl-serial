@@ -51,19 +51,52 @@ initialized ------------> stopped ----------> running
   change. A failed call leaves the port unconfigured.
 - `pl_serial_start()` clears both rings, the error counters and the fault
   state.
-- After `pl_serial_stop()`, received characters can still be read.
+- After `pl_serial_stop()`, received characters can still be read. Queued
+  characters are discarded; to transmit them, the application waits for
+  `pl_serial_tx_idle()` first.
+- A port can be stopped, configured and started any number of times.
 
 ## Data transfer
 
 - Counts are in characters: `uint8_t` with 5 to 8 data bits, `uint16_t` with 9.
 - `pl_serial_write()` and `pl_serial_read()` return the number of characters
-  transferred. 0 indicates a full or an empty ring and is not an error.
+  transferred. 0 indicates a full or an empty ring and is not an error. The
+  application must repeat `pl_serial_write()` for the remaining characters.
 - `pl_serial_write_all()` queues a block completely or not at all.
 - `pl_serial_tx_discard()` clears the queue. Characters already passed to the
   hardware or its driver may still be transmitted, so the receiver can observe
   a truncated frame.
 - A break requires an idle transmitter. No characters can be queued while it is
   active. The application controls its duration.
+
+## Loss of characters
+
+Losses detected by the library increment a counter and are reported by
+`PL_SERIAL_EVENT_ERROR`:
+
+| Location | Cause | Counter |
+|---|---|---|
+| Receive ring | Application reads too slowly | `RX_FULL`, number of characters |
+| Linux: input queue of the kernel | I/O thread not executed in time | `OVERRUN`, once per read with a full queue |
+| Linux: device | Driver does not empty the device in time | `OVERRUN`, if reported by the driver |
+| STM32: DMA buffer | Interrupt served too late | `OVERRUN`, once per occurrence |
+| STM32: data register | DMA controller delayed by more than one character | `OVERRUN`, once per occurrence |
+
+The counters wrap at 65536. An application that evaluates the number of lost
+characters must take snapshots often enough, at 921600 baud at least every
+0.7 s.
+
+Characters are discarded without being counted in the following cases:
+
+| Case | Discarded characters |
+|---|---|
+| `pl_serial_configure()`, `pl_serial_start()` | Received and not read; received while the port was stopped |
+| `pl_serial_stop()`, `pl_serial_tx_discard()` | Queued and not transmitted |
+| Fault | Queued and not transmitted; not yet received from the device |
+| RS-485 without `receive_own` | Arriving during a transmission |
+
+Losses at the remote receiver cannot be detected by the port. They are
+prevented by flow control or detected by the protocol.
 
 ## Configuration
 
@@ -110,7 +143,8 @@ uint16_t framing = (uint16_t)(after.count[PL_SERIAL_COUNT_FRAMING] -
 ```
 
 An error is counted before the affected character becomes readable. The
-counters do not identify the character. Protocols that require data integrity
+counters do not identify the character. Without `PL_SERIAL_CAP_ERRORS_EXACT`,
+several errors may be counted as one. Protocols that require data integrity
 must use a checksum, since not all platforms report all errors.
 
 ## Faults
@@ -120,6 +154,7 @@ a USB adapter was disconnected or a DMA transfer was rejected. The state is
 retained until the next start, and `PL_SERIAL_EVENT_FAULT` is reported once.
 
 - Received characters remain readable. Queued characters are not transmitted.
+- `pl_serial_write()` returns 0 and `pl_serial_write_all()` returns false.
 - `pl_serial_tx_idle()` may remain false. Waiting loops must check
   `pl_serial_fault()` as well.
 - Recovery consists of stopping and restarting the port. Backends that open a
@@ -160,7 +195,8 @@ is reported. `RX_IDLE` requires `PL_SERIAL_CAP_RX_IDLE`.
 | DTR/DSR | Not supported |
 | DTR and RTS on open | Asserted by the kernel |
 | Characters with parity or framing errors | Read as 0 |
-| Full receive ring | Characters remain in the kernel buffer; losses are counted as `OVERRUN` |
+| Full receive ring, no receive flow control | Excess characters are discarded and counted as `RX_FULL` |
+| Full receive ring, receive flow control | Characters remain in the kernel, which pauses the peer |
 | Transmitter idle | Kernel output queue empty; USB adapter buffers are not included |
 | Modem inputs | Sampled every 10 ms if a notification callback is set |
 | RS-485 | Kernel RS-485 mode, driver enable on RTS, delays in whole milliseconds |
@@ -173,13 +209,19 @@ Error counters depend on the kernel driver:
 | `cp210x` | Supported; some CP2102 devices report no errors, the counters remain 0 |
 | `pl2303`, `ch341` | Not supported, `PL_SERIAL_CAP_ERRORS` is not set |
 
+The input queue of the kernel holds 4095 characters. When it is almost full, the
+kernel stops the driver, and the device loses characters that no driver is
+required to report. The I/O thread therefore reads the queue continuously and
+counts one `OVERRUN` if it finds the limit exceeded. This requires the thread
+to be suspended for approx. 40 ms at 921600 baud or 340 ms at 115200 baud.
+
 ## STM32 backend
 
 | Property | Behavior |
 |---|---|
 | Baud rate | Up to 1/16 of the UART clock, deviation at most 1.5% |
 | Frame formats | 7E, 7O, 8N, 8E, 8O, 9N with 1 or 2 stop bits |
-| RTS/CTS | Transmitter only (CTS) |
+| RTS/CTS | Transmitter only, if CTS is enabled in the generated configuration |
 | Modem lines | GPIO pins, active low; inputs report changes by external interrupt |
 | RS-485 | Driver enable on a GPIO pin; delays are not supported |
 | Break | Received as framing error with character 0; transmission is not supported |
@@ -198,16 +240,14 @@ and idle line interrupts copy new characters into the ring;
 have not caused an interrupt yet.
 
 The DMA buffer is separate from the receive ring because the DMA controller
-cannot be prevented from overwriting unread characters. Losses are detected at
-two points:
+cannot be prevented from overwriting unread characters. To overwrite a character
+that has not been copied, it must pass both the half and the end of the buffer
+after the previous copy. The interrupt handler therefore copies first and then
+checks whether the other of the two events is pending. This also covers a copy
+that is interrupted by a handler of higher priority.
 
-| Cause | Detection | Counter |
-|---|---|---|
-| Receive ring full | Excess characters are dropped by the copy | `RX_FULL`, exact |
-| Interrupt served at least half a buffer late | Both DMA events are pending | `OVERRUN`, once per occurrence |
-
-Half of the DMA buffer must therefore hold the characters received during the
-longest interrupt latency:
+Half of the DMA buffer must hold the characters received during the longest
+interrupt latency:
 
 | Buffer | 115200 baud | 921600 baud |
 |---|---|---|
@@ -215,20 +255,51 @@ longest interrupt latency:
 | 256 bytes | 11.1 ms | 1.39 ms |
 | 1024 bytes | 44.4 ms | 5.56 ms |
 
+The times are halved for characters that occupy two bytes: 9 data bits, or 8
+data bits with parity.
+
+### Interrupt handler
+
+`pl_serial_stm32_irq_handler()` replaces `HAL_UART_IRQHandler()`, which aborts
+reception on every parity, framing, noise or overrun error and thereby loses
+characters. The replacement counts the error while the DMA transfer continues.
+Initialization, DMA transfers and their interrupts remain with the HAL.
+
+In STM32CubeMX, "Call HAL handler" is disabled for the interrupt of the UART
+(NVIC, code generation), and the call is added to the handler in a user code
+section. If the handler of the HAL is called nevertheless, the port enters the
+fault state.
+
 ### Line errors
 
-The HAL aborts reception on every parity, framing, noise or overrun error. The
-backend counts the error, copies the characters received before the abort and
-restarts reception. If the restart takes longer than one character:
+| Error | Detection | Counter |
+|---|---|---|
+| Parity | Parity bit of the received data, checked by the copy | Every character |
+| Framing, noise, overrun | Status register | Once per interrupt |
 
-- up to two characters after the affected one are lost, not all of which are
-  counted;
-- `PL_SERIAL_EVENT_RX_IDLE` may not be reported if the affected character is
-  the last one of a frame. Protocols that detect the end of a frame by this
-  event must also start their timeout at `PL_SERIAL_EVENT_ERROR`.
+The parity error flag of the USART is not used. It is cleared not only by
+software, as described in RM0090 Rev 23 section 30.6.1, but also by a
+transmission (ES0182 section 2.11.2) and by the next correct character. The
+latter was measured on an STM32F407 of revision 2 in 1200 of 1200 cases. An
+error would be missed if the interrupt is served more than one character later.
+For the check, characters with 8 data bits and parity are transferred with 16
+bits and occupy two bytes in the DMA buffer.
+
+An error flag that is set in the same clock cycles as the status register is
+read can be cleared without being visible. The interrupt remains pending in this
+case. An interrupt without a cause is therefore counted as a framing error. The
+error is not counted if another error or the idle line is being processed at that
+moment, which requires an interrupt served more than one character late.
 
 ### Receive flow control
 
-RTS indicates that the data register of the USART is full. The DMA controller
+RTS of the UART indicates that its data register is full. The DMA controller
 always empties the data register, so RTS would not pause the peer when the
 receive ring is full. `flow_rx` is therefore rejected.
+
+### Stopping and releasing the UART
+
+`pl_serial_stop()` ends the transfers and leaves the UART initialized. To
+release the UART and its pins, for example before entering a low-power mode, the
+application stops the port and calls `HAL_UART_DeInit()`. The generated
+initialization function and `pl_serial_configure()` make the port usable again.

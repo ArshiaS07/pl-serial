@@ -54,7 +54,8 @@ bool open_port(const char *path)
 
 On an STM32F4, the backend uses the handle and the HAL of a project generated
 by STM32CubeMX. The required settings are listed in
-`backends/stm32/pl_serial_stm32.h`:
+`backends/stm32/pl_serial_stm32.h`. "Call HAL handler" is disabled for the
+interrupt of the UART, whose handler calls the backend instead:
 
 ```cmake
 set(PL_SERIAL_STM32_HAL_TARGET stm32cubemx)
@@ -72,6 +73,13 @@ const pl_serial_stm32_hw_t hw = {
 
 if (pl_serial_stm32_init(&ctx, &hw) == PL_SERIAL_OK) {
     pl_serial_init(&port, &pl_serial_stm32, &ctx, &buffers);
+}
+```
+
+```c
+void USART3_IRQHandler(void)
+{
+    pl_serial_stm32_irq_handler(&ctx);
 }
 ```
 
@@ -109,7 +117,7 @@ cmake --build --preset Release
 probe-rs download --chip STM32F407IGTx build/Release/evk407i.elf
 probe-rs reset --chip STM32F407IGTx
 cd ../../..
-build/host/tests/bench/pl_serial_bench /dev/ttyUSB0        # approx. 45 s
+build/host/tests/bench/pl_serial_bench /dev/ttyUSB0        # approx. 1 min
 build/host/tests/bench/pl_serial_bench /dev/ttyUSB0 600    # plus 10 min echo
 ```
 
