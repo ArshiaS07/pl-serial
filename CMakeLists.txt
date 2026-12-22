@@ -55,3 +55,6 @@ target_compile_options(pl_serial_warnings INTERFACE
 include(cmake/targets.cmake)
 
 add_subdirectory(core)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_subdirectory(backends/posix)
+endif()
