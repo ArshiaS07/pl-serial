@@ -1,0 +1,20 @@
+# Bug-finding checks only; style is clang-format's job.
+#
+#   Validate:  clang-tidy --verify-config
+#   Run:       cmake --workflow --preset tidy
+#
+# Disabled:
+#   clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+#       flags every memcpy, memset and fprintf and asks for the C11 Annex K functions
+#       (memcpy_s, fprintf_s); Annex K is optional and glibc, newlib and avr-libc do not
+#       provide it.
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  concurrency-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*'
+SystemHeaders: false

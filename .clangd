@@ -1,0 +1,4 @@
+# clangd reads compile flags from the host preset's build: configure it once
+# (cmake --preset host) before opening files in an editor.
+CompileFlags:
+  CompilationDatabase: build/host

@@ -1,0 +1,42 @@
+# C style for pl-serial. Tool version: clang-format 22.1.8, pinned in
+# .pre-commit-config.yaml.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+
+IndentWidth: 4
+ColumnLimit: 100
+UseTab: Never
+
+# Functions take their opening brace on a line of their own; control statements,
+# structs and enums keep it on the same line.
+BreakBeforeBraces: Linux
+
+# Every if, else, for, while and do body gets braces, inserted by the formatter.
+InsertBraces: true
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortBlocksOnASingleLine: Never
+
+PointerAlignment: Right
+IndentCaseLabels: false
+
+# Columns line up in struct members, runs of declarations, macros and trailing
+# comments.
+AlignConsecutiveDeclarations: Consecutive
+AlignConsecutiveMacros: Consecutive
+AlignTrailingComments: true
+AlignEscapedNewlines: Right
+
+# Hand-wrapped comments, lists and ASCII tables stay as written.
+ReflowComments: Never
+
+# Includes are sorted inside each blank-line-separated group; groups stay as
+# written.
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+
+InsertNewlineAtEOF: true
+LineEnding: LF
+MaxEmptyLinesToKeep: 1
