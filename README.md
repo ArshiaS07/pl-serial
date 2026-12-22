@@ -1,37 +1,80 @@
 # pl-serial
 
-Serial ports in C with one API on microcontrollers and on the PC. A portable
-core holds each port's settings and state; a backend per platform moves the
-data. Received and sent data pass through the lock-free ring buffers of
-[pl](https://github.com/ArshiaS07/pl), so no call waits for the line, and the
-interrupt handler or I/O thread never waits for the application. The headers
-serve C11 and C++20.
+Portable serial port library in C for microcontrollers and PCs.
 
-Status: in development. The core comes first, then the backends: Linux, STM32
-through the HAL, Windows, ATmega128A.
+- One API for all platforms, implemented by a platform-independent core and a
+  backend per platform
+- Non-blocking data transfer through lock-free ring buffers
+- 5 to 9 data bits, all parity modes, flow control per direction, modem lines,
+  RS-485, break and error counters, where supported by the platform
+- No dynamic memory allocation
+- C11, headers compatible with C++20
 
-## Build and test
+| Backend | Status |
+|---|---|
+| Linux (termios) | Available |
+| STM32 (HAL, DMA) | In development |
+| Windows (Win32) | Planned |
+| ATmega128A | Planned |
 
-Clone with `--recurse-submodules` (or run `git submodule update --init` in a
-clone): `pl` and `embedded-tools` are in `external/`.
+The API is declared in `core/pl_serial.h`. Structure and semantics are
+described in [docs/design.md](docs/design.md).
 
-CMake 3.25 or later and Ninja. Each workflow preset configures, builds and,
-where it says so, runs the tests:
+## Usage
 
-```sh
-cmake --workflow --preset host         # GCC, AddressSanitizer + UBSan, tests
-cmake --workflow --preset host-clang   # Clang, the same
-cmake --workflow --preset host-tsan    # GCC, ThreadSanitizer, tests
-cmake --workflow --preset cortex-m4    # arm-none-eabi-gcc, STM32F4, build only
-cmake --workflow --preset avr          # avr-gcc, ATmega128A, build only
-cmake --workflow --preset stm32f407    # the tests on an STM32F407 board, through the debug probe and probe-rs
-cmake --workflow --preset avr-sim      # the tests on an AVR in simavr (ATmega1284P)
-cmake --workflow --preset tidy         # clang-tidy on every file
+Add the repository as a submodule and link the core and a backend:
+
+```cmake
+add_subdirectory(external/pl-serial)
+target_link_libraries(app PRIVATE pl::serial pl::serial_posix)
 ```
 
-Formatting and file checks run on every commit through pre-commit
-(`pre-commit install` once per clone).
+```c
+#include "pl_serial.h"
+#include "pl_serial_posix.h"
 
-## Licence
+static uint8_t rx[1024], tx[1024];
+static pl_serial_posix_t ctx;
+static pl_serial_port_t port;
 
-MIT (`LICENSE`).
+bool open_port(const char *path)
+{
+    const pl_serial_buffers_t buffers = {
+        .rx = rx, .rx_size = sizeof rx, .tx = tx, .tx_size = sizeof tx};
+    const pl_serial_config_t config = {.baud = 115200, .data_bits = 8};
+
+    if (pl_serial_posix_open(&ctx, path) != PL_SERIAL_OK) {
+        return false;
+    }
+    pl_serial_init(&port, &pl_serial_posix, &ctx, &buffers);
+    return pl_serial_configure(&port, &config) == PL_SERIAL_OK &&
+           pl_serial_start(&port) == PL_SERIAL_OK;
+}
+```
+
+## Building and testing
+
+Requirements: CMake 3.25, Ninja and the toolchain of the selected preset.
+Dependencies are included as submodules; clone with `--recurse-submodules`.
+
+| Preset | Toolchain | Action |
+|---|---|---|
+| `host` | GCC, AddressSanitizer, UBSan | Build and test |
+| `host-clang` | Clang, AddressSanitizer, UBSan | Build and test |
+| `host-tsan` | GCC, ThreadSanitizer | Build and test |
+| `tidy` | clang-tidy | Static analysis |
+| `cortex-m4` | arm-none-eabi-gcc, STM32F4 | Build |
+| `stm32f407` | arm-none-eabi-gcc, probe-rs | Test on an STM32F407 board |
+| `avr` | avr-gcc, ATmega128A | Build |
+| `avr-sim` | avr-gcc, simavr (ATmega1284P) | Test in simulation |
+
+```sh
+cmake --workflow --preset host
+```
+
+Formatting and file checks are configured for
+[pre-commit](https://pre-commit.com).
+
+## License
+
+MIT, see `LICENSE`.
