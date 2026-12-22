@@ -275,7 +275,8 @@ pl_serial_status_t pl_serial_start(pl_serial_port_t *port);
  * @brief Stops a running port and ends an active break.
  *
  * The backend does not access the port after this function returns. Received characters remain
- * available to pl_serial_read().
+ * available to pl_serial_read(). Queued characters are discarded; to transmit them, wait for
+ * pl_serial_tx_idle() before the call.
  *
  * @param port  Running port.
  */
@@ -294,7 +295,8 @@ bool pl_serial_running(const pl_serial_port_t *port);
  * @param port   Running port.
  * @param src    Characters to send. May be NULL if @p count is 0.
  * @param count  Number of characters.
- * @return Number of characters queued. Less than @p count if the queue is full, 0 during a break.
+ * @return Number of characters queued. Less than @p count if the queue is full, 0 during a break or
+ *         after a fault. The caller must repeat the call for the remaining characters.
  */
 size_t pl_serial_write(pl_serial_port_t *port, const void *src, size_t count);
 
@@ -305,7 +307,7 @@ size_t pl_serial_write(pl_serial_port_t *port, const void *src, size_t count);
  * @param src    Characters to send. May be NULL if @p count is 0.
  * @param count  Number of characters.
  * @retval true   All characters queued.
- * @retval false  Insufficient space or break active. No characters queued.
+ * @retval false  Insufficient space, break active or fault. No characters queued.
  */
 bool pl_serial_write_all(pl_serial_port_t *port, const void *src, size_t count);
 
@@ -331,7 +333,8 @@ size_t pl_serial_read(pl_serial_port_t *port, void *dst, size_t count);
 size_t pl_serial_rx_count(pl_serial_port_t *port);
 
 /**
- * @brief Returns the free space of the transmit queue in characters, 0 during a break.
+ * @brief Returns the free space of the transmit queue in characters, 0 during a break or after a
+ *        fault.
  *
  * @param port  Port instance.
  */

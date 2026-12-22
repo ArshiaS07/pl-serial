@@ -330,7 +330,7 @@ static void test_fault_and_recovery(void)
     WAIT_FOR(pl_serial_fault(&p.port) == PL_SERIAL_ERR_IO);
     PL_CHECK_EQ(p.ctx.error, EIO);
     WAIT_FOR(event_count(&p, PL_SERIAL_EVENT_FAULT) == 1u);
-    PL_CHECK_EQ(pl_serial_write(&p.port, "c", 1u), 1);
+    PL_CHECK_EQ(pl_serial_write(&p.port, "c", 1u), 0);
     sleep_ms(QUIET_MS);
     PL_CHECK_EQ(event_count(&p, PL_SERIAL_EVENT_FAULT), 1);
     PL_CHECK_EQ(event_count(&p, PL_SERIAL_EVENT_TX_IDLE), 0);

@@ -210,12 +210,18 @@ static size_t to_chars(const pl_serial_port_t *port, size_t bytes)
     return port->char_size == sizeof(uint16_t) ? bytes / sizeof(uint16_t) : bytes;
 }
 
+/** Returns true if no characters can be queued: during a break, or because they are never sent. */
+static bool tx_blocked(const pl_serial_port_t *port)
+{
+    return port->break_active || pl_serial_fault(port) != PL_SERIAL_OK;
+}
+
 size_t pl_serial_write(pl_serial_port_t *port, const void *src, size_t count)
 {
     assert(port != NULL);
     assert(port->running);
 
-    if (port->break_active) {
+    if (tx_blocked(port)) {
         return 0u;
     }
     /* Never splits a character: capacity and all transfers are multiples of the character size. */
@@ -235,7 +241,7 @@ bool pl_serial_write_all(pl_serial_port_t *port, const void *src, size_t count)
     if (count == 0u) {
         return true;
     }
-    if (port->break_active || !pl_ringbuf_write_all(&port->tx, src, to_bytes(port, count))) {
+    if (tx_blocked(port) || !pl_ringbuf_write_all(&port->tx, src, to_bytes(port, count))) {
         return false;
     }
     port->backend->tx_kick(port->backend_ctx);
@@ -270,7 +276,7 @@ size_t pl_serial_tx_space(const pl_serial_port_t *port)
 {
     assert(port != NULL);
 
-    return port->break_active ? 0u : to_chars(port, pl_ringbuf_space(&port->tx));
+    return tx_blocked(port) ? 0u : to_chars(port, pl_ringbuf_space(&port->tx));
 }
 
 /** Discards the current contents of a ring. Consumer context only. */

@@ -437,7 +437,11 @@ static void test_fault(void)
     PL_CHECK(pl_serial_running(&f.port));
     PL_CHECK_EQ(pl_serial_read(&f.port, &byte, 1u), 1);
     PL_CHECK_EQ(byte, 7);
-    PL_CHECK_EQ(pl_serial_write(&f.port, "a", 1u), 1);
+    /* No characters are accepted that cannot be transmitted. */
+    PL_CHECK_EQ(pl_serial_write(&f.port, "a", 1u), 0);
+    PL_CHECK(!pl_serial_write_all(&f.port, "a", 1u));
+    PL_CHECK_EQ(pl_serial_tx_space(&f.port), 0);
+    PL_CHECK_EQ(pl_ringbuf_count(&f.port.tx), 0);
 
     pl_serial_stop(&f.port);
     PL_CHECK_EQ(pl_serial_fault(&f.port), PL_SERIAL_ERR_IO);
