@@ -5,8 +5,17 @@
  * Reception: the DMA controller writes continuously into a circular buffer. The half transfer,
  * transfer complete and idle line interrupts copy new characters into the receive ring. The
  * position of the DMA controller is derived from DMA_SxNDTR, which is decremented after the
- * character has been stored (RM0090 Rev 23 section 10.3.2). The HAL aborts reception on every line
- * error; reception is restarted by the error callback.
+ * character has been stored (RM0090 Rev 23 section 10.3.2).
+ *
+ * UART interrupts: HAL_UART_IRQHandler() aborts reception if it finds an error flag, although the
+ * USART continues to receive. It is therefore replaced by pl_serial_stm32_irq_handler(). All
+ * conditions are taken from a single read of the status register, because the next access to the
+ * data register clears the flags.
+ *
+ * Parity: the parity error flag is not used, because it is also cleared by the next correct
+ * character (measured on revision 2 of the STM32F407, contrary to RM0090 Rev 23 section 30.6.1) and
+ * by a transmission (ES0182 section 2.11.2). An error would be missed if the interrupt is served
+ * later than that. The received data include the parity bit, which is checked by the copy.
  *
  * Transmission: the DMA controller reads contiguous blocks directly from the transmit ring. The HAL
  * reports completion after the last stop bit (TC flag, RM0090 Rev 23 section 30.6.1).
@@ -38,6 +47,9 @@
 
 /* Maximum number of transfers of a DMA stream (DMA_SxNDTR, RM0090 Rev 23 section 10.5.6). */
 #define DMA_LENGTH_MAX 65535u
+
+/* Error flags of the status register, without the parity error. */
+#define LINE_ERRORS (USART_SR_FE | USART_SR_NE | USART_SR_ORE)
 
 /* Registered contexts. Modified by pl_serial_stm32_init() only. */
 static pl_serial_stm32_t *contexts;
@@ -93,15 +105,50 @@ static void fault(pl_serial_stm32_t *ctx)
     pl_serial_backend_fault(ctx->port);
 }
 
+/** Returns true if the number of set bits is odd. */
+static bool odd_parity(uint32_t value)
+{
+    value ^= value >> 8;
+    value ^= value >> 4;
+    /* Bit n of the constant is the parity of the 4-bit value n. */
+    return ((0x6996u >> (value & 0xFu)) & 1u) != 0u;
+}
+
+/**
+ * Checks and removes the parity bit of received characters, which follows the data bits. The
+ * characters are converted to bytes in place. Returns the number of parity errors.
+ */
+static uint16_t rx_check_parity(const pl_serial_stm32_t *ctx, uint8_t *chars, size_t count)
+{
+    const bool odd = ctx->parity == PL_SERIAL_PARITY_ODD;
+    uint16_t   errors = 0u;
+
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t value = chars[i * ctx->rx_width];
+
+        if (ctx->rx_width == sizeof(uint16_t)) {
+            value |= (uint32_t)chars[i * sizeof(uint16_t) + 1u] << 8; /* little-endian */
+        }
+        if (odd_parity(value) != odd) {
+            ++errors;
+        }
+        chars[i] = (uint8_t)(value & ctx->data_mask);
+    }
+    return errors;
+}
+
 /** Copies a contiguous part of the receive buffer to the receive ring. */
 static void rx_store(pl_serial_stm32_t *ctx, size_t first, size_t count)
 {
-    uint8_t     *src = &ctx->rx_buffer[first * ctx->char_size];
+    uint8_t     *src = &ctx->rx_buffer[first * ctx->rx_width];
     const size_t size = count * ctx->char_size;
 
-    if (ctx->strip_bit7) {
-        for (size_t i = 0; i < size; ++i) {
-            src[i] &= 0x7Fu;
+    if (ctx->parity != PL_SERIAL_PARITY_NONE) {
+        const uint16_t errors = rx_check_parity(ctx, src, count);
+
+        if (errors != 0u) {
+            pl_serial_backend_count(ctx->port, PL_SERIAL_COUNT_PARITY, errors);
+            ctx->rx_events |= PL_SERIAL_EVENT_ERROR;
         }
     }
     const size_t stored = pl_ringbuf_write(&ctx->port->rx, src, size);
@@ -154,26 +201,33 @@ static void rx_notify(pl_serial_stm32_t *ctx)
 static bool rx_start(pl_serial_stm32_t *ctx)
 {
     ctx->rx_position = 0u;
-    return HAL_UARTEx_ReceiveToIdle_DMA(ctx->huart, ctx->rx_buffer, ctx->rx_length) == HAL_OK;
+    if (HAL_UARTEx_ReceiveToIdle_DMA(ctx->huart, ctx->rx_buffer, ctx->rx_length) != HAL_OK) {
+        return false;
+    }
+    CLEAR_BIT(ctx->huart->Instance->CR1, USART_CR1_PEIE);
+    return true;
 }
 
-/**
- * Returns true if an event of the receive stream is served at least half a buffer late, in which
- * case characters may have been overwritten. The other event is then pending as well: the HAL
- * clears the flag of the current event before the callback.
- */
-static bool rx_late(const DMA_HandleTypeDef *hdma, HAL_UART_RxEventTypeTypeDef type)
+/** Returns true if the half transfer event of the receive stream is pending. */
+static bool half_pending(const DMA_HandleTypeDef *hdma)
 {
-    if (type == HAL_UART_RXEVENT_HT) {
-        return __HAL_DMA_GET_FLAG(hdma, __HAL_DMA_GET_TC_FLAG_INDEX(hdma)) != 0u;
-    }
-    if (type == HAL_UART_RXEVENT_TC) {
-        return __HAL_DMA_GET_FLAG(hdma, __HAL_DMA_GET_HT_FLAG_INDEX(hdma)) != 0u;
-    }
-    return false;
+    return __HAL_DMA_GET_FLAG(hdma, __HAL_DMA_GET_HT_FLAG_INDEX(hdma)) != 0u;
 }
 
-/** HAL callback: half transfer, transfer complete or idle line. */
+/** Returns true if the transfer complete event of the receive stream is pending. */
+static bool complete_pending(const DMA_HandleTypeDef *hdma)
+{
+    return __HAL_DMA_GET_FLAG(hdma, __HAL_DMA_GET_TC_FLAG_INDEX(hdma)) != 0u;
+}
+
+/** Counts characters overwritten by the DMA controller before they were copied. */
+static void rx_overwritten(pl_serial_stm32_t *ctx)
+{
+    pl_serial_backend_count(ctx->port, PL_SERIAL_COUNT_OVERRUN, 1u);
+    ctx->rx_events |= PL_SERIAL_EVENT_ERROR;
+}
+
+/** HAL callback: half transfer or transfer complete of the receive stream. */
 static void on_rx_event(UART_HandleTypeDef *huart, uint16_t size)
 {
     pl_serial_stm32_t *ctx = find_running(huart);
@@ -182,16 +236,17 @@ static void on_rx_event(UART_HandleTypeDef *huart, uint16_t size)
     if (ctx == NULL) {
         return;
     }
-    const HAL_UART_RxEventTypeTypeDef type = HAL_UARTEx_GetRxEventType(huart);
-
-    if (rx_late(huart->hdmarx, type)) {
-        pl_serial_backend_count(ctx->port, PL_SERIAL_COUNT_OVERRUN, 1u);
-        ctx->rx_events |= PL_SERIAL_EVENT_ERROR;
-    }
     rx_copy(ctx);
-    if (type == HAL_UART_RXEVENT_IDLE && ctx->rx_active) {
-        ctx->rx_active = false;
-        ctx->rx_events |= PL_SERIAL_EVENT_RX_IDLE;
+    /*
+     * To overwrite a character that has not been copied, the DMA controller must pass both the half
+     * and the end of the buffer after the previous copy. The HAL has cleared the flag of the
+     * current event, so the flag of the other one is pending. It is checked after the copy, which
+     * may have been interrupted by a handler of higher priority.
+     */
+    const bool half = HAL_UARTEx_GetRxEventType(huart) == HAL_UART_RXEVENT_HT;
+
+    if (half ? complete_pending(huart->hdmarx) : half_pending(huart->hdmarx)) {
+        rx_overwritten(ctx);
     }
     rx_notify(ctx);
 }
@@ -209,12 +264,7 @@ static bool tx_start(pl_serial_stm32_t *ctx)
     if (count == 0u) {
         return false;
     }
-    /* HAL_UART_Transmit_DMA() clears ErrorCode, which may hold a receive error not reported yet. */
-    const uint32_t          rx_errors = ctx->huart->ErrorCode;
-    const HAL_StatusTypeDef status = HAL_UART_Transmit_DMA(ctx->huart, src, ctx->tx_length);
-
-    ctx->huart->ErrorCode |= rx_errors;
-    if (status != HAL_OK) {
+    if (HAL_UART_Transmit_DMA(ctx->huart, src, ctx->tx_length) != HAL_OK) {
         fault(ctx);
         return false;
     }
@@ -231,58 +281,103 @@ static void tx_next(pl_serial_stm32_t *ctx)
     }
 }
 
-/** HAL callback: last stop bit of a transfer transmitted. */
-static void on_tx_complete(UART_HandleTypeDef *huart)
+/**
+ * HAL callback: DMA error, for example a buffer that is not accessible to the DMA controller. Both
+ * directions have been aborted by the HAL. Also registered for events that are only reported if
+ * HAL_UART_IRQHandler() is called instead of pl_serial_stm32_irq_handler().
+ */
+static void on_error(UART_HandleTypeDef *huart)
 {
     pl_serial_stm32_t *ctx = find_running(huart);
 
-    if (ctx != NULL && ctx->tx_active && !ctx->tx_aborting) {
+    if (ctx != NULL) {
+        fault(ctx);
+    }
+}
+
+/**
+ * Reads the status register. Error flags and the idle flag are cleared by a subsequent read of the
+ * data register (RM0090 Rev 23 section 30.6.1). If a character is waiting, the DMA controller does
+ * this. Interrupts are disabled to keep the time between the two reads short, because the flag of an
+ * error that occurs in between is cleared as well. No character is lost.
+ */
+static uint32_t uart_status(USART_TypeDef *uart)
+{
+    const uint32_t primask = irq_disable();
+    const uint32_t status = uart->SR;
+
+    if ((status & (LINE_ERRORS | USART_SR_IDLE)) != 0u && (status & USART_SR_RXNE) == 0u) {
+        (void)uart->DR;
+    }
+    irq_restore(primask);
+    return status;
+}
+
+/** Counts the line errors of a status. */
+static void count_line_errors(pl_serial_stm32_t *ctx, uint32_t status)
+{
+    static const struct {
+        uint32_t          flag;
+        pl_serial_count_t kind;
+    } kinds[] = {
+        {USART_SR_NE, PL_SERIAL_COUNT_NOISE},
+        {USART_SR_FE, PL_SERIAL_COUNT_FRAMING},
+        {USART_SR_ORE, PL_SERIAL_COUNT_OVERRUN},
+    };
+
+    for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; ++i) {
+        if ((status & kinds[i].flag) != 0u) {
+            pl_serial_backend_count(ctx->port, kinds[i].kind, 1u);
+            ctx->rx_events |= PL_SERIAL_EVENT_ERROR;
+        }
+    }
+}
+
+/** End of a transfer: the last stop bit has been transmitted. */
+static void tx_complete(pl_serial_stm32_t *ctx)
+{
+    __HAL_UART_DISABLE_IT(ctx->huart, UART_IT_TC);
+    ctx->huart->gState = HAL_UART_STATE_READY; /* as HAL_UART_IRQHandler() does */
+    if (ctx->tx_active && !ctx->tx_aborting) {
         pl_ringbuf_consume(&ctx->port->tx, (size_t)ctx->tx_length * ctx->char_size);
         tx_next(ctx);
     }
 }
 
-/** HAL callback: line error, reception aborted; or DMA error, both directions aborted. */
-static void on_error(UART_HandleTypeDef *huart)
+void pl_serial_stm32_irq_handler(pl_serial_stm32_t *ctx)
 {
-    static const struct {
-        uint32_t          code;
-        pl_serial_count_t kind;
-    } kinds[] = {
-        {HAL_UART_ERROR_PE, PL_SERIAL_COUNT_PARITY},
-        {HAL_UART_ERROR_NE, PL_SERIAL_COUNT_NOISE},
-        {HAL_UART_ERROR_FE, PL_SERIAL_COUNT_FRAMING},
-        {HAL_UART_ERROR_ORE, PL_SERIAL_COUNT_OVERRUN},
-    };
-    pl_serial_stm32_t *ctx = find_running(huart);
+    assert(ctx != NULL);
 
-    if (ctx == NULL) {
+    if (ctx->port == NULL) {
+        /* The port is being stopped. A condition that remains pending would block the program. */
+        CLEAR_BIT(ctx->huart->Instance->CR1, USART_CR1_IDLEIE | USART_CR1_TCIE);
+        CLEAR_BIT(ctx->huart->Instance->CR3, USART_CR3_EIE);
         return;
     }
-    if ((huart->ErrorCode & HAL_UART_ERROR_DMA) != 0u) {
-        fault(ctx); /* buffer not accessible to the DMA controller */
-        return;
+    uint32_t   status = uart_status(ctx->huart->Instance);
+    const bool complete =
+        (status & USART_SR_TC) != 0u && __HAL_UART_GET_IT_SOURCE(ctx->huart, UART_IT_TC);
+
+    if ((status & (LINE_ERRORS | USART_SR_IDLE)) == 0u && !complete && !ctx->tx_aborting) {
+        /*
+         * Interrupt without a cause: the flag of an error that occurred at the time of the last
+         * read of the status register has been cleared by the DMA controller. The type of the error
+         * is unknown and assumed to be the most frequent one.
+         */
+        status |= USART_SR_FE;
     }
-    for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; ++i) {
-        if ((huart->ErrorCode & kinds[i].code) != 0u) {
-            pl_serial_backend_count(ctx->port, kinds[i].kind, 1u);
+    count_line_errors(ctx, status);
+    if ((status & (LINE_ERRORS | USART_SR_IDLE)) != 0u) {
+        rx_copy(ctx);
+        if ((status & USART_SR_IDLE) != 0u && ctx->rx_active) {
+            ctx->rx_active = false;
+            ctx->rx_events |= PL_SERIAL_EVENT_RX_IDLE;
         }
+        rx_notify(ctx);
     }
-    rx_copy(ctx);
-    /* A character received since the abort is discarded by the HAL when reception is restarted. */
-    if (__HAL_UART_GET_FLAG(huart, UART_FLAG_RXNE)) {
-        pl_serial_backend_count(ctx->port, PL_SERIAL_COUNT_OVERRUN, 1u);
+    if (complete) {
+        tx_complete(ctx);
     }
-    /* The same applies to an idle line detected since the abort. */
-    if (ctx->rx_active && __HAL_UART_GET_FLAG(huart, UART_FLAG_IDLE)) {
-        ctx->rx_active = false;
-        ctx->rx_events |= PL_SERIAL_EVENT_RX_IDLE;
-    }
-    ctx->rx_events |= PL_SERIAL_EVENT_ERROR;
-    if (!rx_start(ctx)) {
-        fault(ctx);
-    }
-    rx_notify(ctx);
 }
 
 /** Returns the clock of a UART (RM0090 Rev 23 section 30.3.4). */
@@ -357,15 +452,18 @@ static pl_serial_status_t stm32_configure(void *ctx_, const pl_serial_config_t *
     huart->Init.OverSampling = UART_OVERSAMPLING_16;
 
     const bool wide = config->data_bits == 9u;
+    const bool rx_wide = frame_bits == 9u; /* includes the parity bit */
 
-    if (HAL_UART_Init(huart) != HAL_OK || !dma_width_set(huart->hdmarx, wide) ||
+    if (HAL_UART_Init(huart) != HAL_OK || !dma_width_set(huart->hdmarx, rx_wide) ||
         !dma_width_set(huart->hdmatx, wide)) {
         ctx->error = huart->ErrorCode;
         return PL_SERIAL_ERR_IO;
     }
     ctx->char_size = wide ? sizeof(uint16_t) : sizeof(uint8_t);
-    ctx->strip_bit7 = config->data_bits == 7u;
-    ctx->rx_length = (uint16_t)(ctx->rx_buffer_size / ctx->char_size);
+    ctx->parity = config->parity;
+    ctx->data_mask = config->data_bits == 7u ? 0x7Fu : 0xFFu;
+    ctx->rx_width = rx_wide ? sizeof(uint16_t) : sizeof(uint8_t);
+    ctx->rx_length = (uint16_t)(ctx->rx_buffer_size / ctx->rx_width);
     return PL_SERIAL_OK;
 }
 
@@ -376,7 +474,7 @@ static pl_serial_status_t stm32_start(void *ctx_, pl_serial_port_t *port)
 
     /* Registered at every start: HAL_UART_DeInit() and HAL_UART_Init() restore the defaults. */
     if (HAL_UART_RegisterRxEventCallback(huart, on_rx_event) != HAL_OK ||
-        HAL_UART_RegisterCallback(huart, HAL_UART_TX_COMPLETE_CB_ID, on_tx_complete) != HAL_OK ||
+        HAL_UART_RegisterCallback(huart, HAL_UART_TX_COMPLETE_CB_ID, on_error) != HAL_OK ||
         HAL_UART_RegisterCallback(huart, HAL_UART_ERROR_CB_ID, on_error) != HAL_OK) {
         ctx->error = huart->ErrorCode;
         return PL_SERIAL_ERR_IO;
@@ -404,7 +502,12 @@ static void stm32_stop(void *ctx_)
     pl_serial_stm32_t *ctx = ctx_;
     const uint32_t     primask = irq_disable();
 
-    ctx->port = NULL; /* disables the callbacks, which could restart a transfer */
+    /* Characters that have not caused an interrupt yet remain readable. */
+    rx_copy(ctx);
+    if (half_pending(ctx->huart->hdmarx) && complete_pending(ctx->huart->hdmarx)) {
+        rx_overwritten(ctx);
+    }
+    ctx->port = NULL; /* disables the handlers, which could restart a transfer */
     irq_restore(primask);
     /* Interrupts are enabled: the HAL waits for the DMA streams with a timeout based on SysTick. */
     (void)HAL_UART_Abort(ctx->huart);
@@ -438,6 +541,7 @@ static void stm32_tx_kick(void *ctx_)
     pl_serial_stm32_t *ctx = ctx_;
     const uint32_t     primask = irq_disable();
 
+    /* A fault may have occurred since the core has accepted the characters. */
     if (!ctx->tx_active && pl_serial_fault(ctx->port) == PL_SERIAL_OK) {
         ctx->tx_active = true;
         rs485_drive(ctx, true);

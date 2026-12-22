@@ -29,7 +29,7 @@ enum {
     BENCH_START_MS = 2000, /* end of a run without any reception */
     BENCH_RX_RING = 1024,  /* receive ring of the target */
     BENCH_RX_BUFFER = 256, /* DMA buffer of the target */
-    BENCH_VERSION = 1,     /* incremented with every change of the protocol */
+    BENCH_VERSION = 2,     /* incremented with every change of the protocol */
 };
 
 #define BENCH_MAGIC 0x48434E42u /* "BNCH" */
@@ -42,8 +42,10 @@ typedef enum {
     BENCH_TEST_LOOPBACK, /* all frame formats, transmitter connected to receiver */
     BENCH_TEST_FULL,     /* receive ring full with 9 data bits */
     BENCH_TEST_POLL,     /* reception and overrun detection with interrupts disabled */
+    BENCH_TEST_PREEMPT,  /* copy of the DMA buffer interrupted */
+    BENCH_TEST_FLAGS,    /* time of events, flags cleared by a coinciding access */
     BENCH_TEST_DISCARD,  /* transmit discard */
-    BENCH_TEST_RESTART,  /* stop during transmission and reception */
+    BENCH_TEST_RESTART,  /* stop during a transfer, release of the UART */
     BENCH_TEST_TX_IDLE,  /* time from the last stop bit to PL_SERIAL_EVENT_TX_IDLE */
     BENCH_TEST_LINES,    /* modem lines */
     BENCH_TEST_RS485,    /* driver enable and receiver control */

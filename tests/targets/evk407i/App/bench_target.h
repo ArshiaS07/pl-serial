@@ -12,4 +12,7 @@ void bench_target_run(void);
 void bench_handler_enter(void);
 void bench_handler_exit(void);
 
+/** Interrupt handler of the UART. */
+void bench_uart_irq_handler(void);
+
 #endif /* BENCH_TARGET_H */

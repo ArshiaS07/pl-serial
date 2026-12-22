@@ -25,7 +25,7 @@ enum {
 #define DRAIN_S   0.1    /* end of reception */
 #define REPORT_S  5.0    /* maximum duration of a self-test */
 #define ANSWER_S  0.5    /* answer to a request */
-#define HANDLER_S 20e-6  /* interrupt latency and execution time */
+#define HANDLER_S 30e-6  /* interrupt latency and execution time without optimization */
 #define STEP_S    0.0002 /* polling interval */
 
 static uint8_t           rx_ring[RING];
@@ -383,6 +383,56 @@ static void test_full_ring(void)
            details);
 }
 
+/* Initializes the port with a receive ring of the given size. */
+static void port_init(size_t rx_size)
+{
+    const pl_serial_buffers_t buffers = {
+        .rx = rx_ring, .rx_size = rx_size, .tx = tx_ring, .tx_size = sizeof tx_ring};
+
+    if (pl_serial_running(&port)) {
+        pl_serial_stop(&port);
+    }
+    pl_serial_init(&port, &pl_serial_posix, &device, &buffers);
+}
+
+/*
+ * The host does not read during an echo, and its receive ring is small. Characters lost on the host
+ * must be counted.
+ */
+static void test_host_not_reading(run_t run, size_t count)
+{
+    char details[200];
+
+    port_init(1024u);
+    sequence(8u, tx_block, count);
+    run_begin(&run);
+    for (size_t sent = 0; sent < count;) {
+        sent += pl_serial_write(&port, &tx_block[sent], count - sent);
+        sleep_s(STEP_S);
+    }
+    wait_tx_idle();
+    sleep_s(0.2);
+    size_t received = 0;
+
+    for (size_t n = 1; n != 0;) {
+        n = pl_serial_read(&port, &rx_block[received], sizeof rx_block - received);
+        received += n;
+        sleep_s(0.02);
+    }
+    pl_serial_stats_t stats;
+
+    pl_serial_stats(&port, &stats);
+    const bench_report_t r = run_end(&run);
+    const uint32_t       overrun = stats.count[PL_SERIAL_COUNT_OVERRUN];
+    const uint32_t       full = stats.count[PL_SERIAL_COUNT_RX_FULL];
+
+    (void)snprintf(details, sizeof details,
+                   "sent %zu  target %u  returned %zu  lost %zu  overrun %u  ring full %u", count,
+                   r.received, received, count - received, overrun, full);
+    result(run.name, r.received == count && received + overrun + full == count, details);
+    port_init(sizeof rx_ring);
+}
+
 static void test_break(void)
 {
     const run_t run = run_8n1("break", 115200u, 0u);
@@ -412,24 +462,34 @@ static uint8_t with_even_parity(uint8_t value)
     return (uint8_t)(value | (__builtin_parity(value) != 0 ? 0x80u : 0u));
 }
 
+typedef struct {
+    const char *name;
+    uint32_t    baud;
+    uint32_t    flags;
+    size_t      count;
+    size_t      period;  /* one error per period */
+    uint32_t    mask_us; /* time with interrupts disabled on the target */
+} parity_test_t;
+
 /*
  * Parity errors within a continuous stream. The host transmits 8N1 frames, which the target
- * receives as 7E1; the parity bit is part of the data and is inverted every PERIOD characters. The
- * restart of the reception may cost up to two characters per error. A systematic loss must be
- * counted as overrun.
+ * receives as 7E1; the parity bit is part of the data and is inverted once per period. Every error
+ * must be counted. No character may be lost, except those counted because the ring is full.
  */
-static void test_parity_errors(run_t run, size_t count)
+static void test_parity_errors(const parity_test_t *test)
 {
-    enum { PERIOD = 500 };
-    uint32_t planted = 0;
-    char     details[160];
+    run_t        run = run_8n1(test->name, test->baud, test->flags);
+    const size_t count = test->count;
+    uint32_t     planted = 0;
+    char         details[160];
 
     run.target.data_bits = 7u;
     run.target.parity = PL_SERIAL_PARITY_EVEN;
+    run.target.mask_us = test->mask_us;
     sequence(7u, tx_block, count);
     for (size_t i = 0; i < count; ++i) {
         tx_block[i] = with_even_parity(tx_block[i]);
-        if (i % PERIOD == PERIOD / 2) {
+        if (i % test->period == test->period / 2u) {
             tx_block[i] ^= 0x80u;
             ++planted;
         }
@@ -439,14 +499,51 @@ static void test_parity_errors(run_t run, size_t count)
     const bench_report_t r = run_end(&run);
     const uint32_t       parity = r.counts[PL_SERIAL_COUNT_PARITY];
     const uint32_t       overruns = r.counts[PL_SERIAL_COUNT_OVERRUN];
+    const uint32_t       full = r.counts[PL_SERIAL_COUNT_RX_FULL];
     const size_t         lost = count - r.received;
-    const size_t         uncounted = lost > overruns ? lost - overruns : 0u;
 
     (void)snprintf(details, sizeof details,
-                   "sent %u  parity errors %u  framing %u  noise %u  overrun %u  lost %zu", planted,
-                   parity, r.counts[PL_SERIAL_COUNT_FRAMING], r.counts[PL_SERIAL_COUNT_NOISE],
-                   overruns, lost);
-    result(run.name, parity == planted && lost <= 2u * (size_t)planted && uncounted <= planted / 2u,
+                   "sent %u  parity errors %u  framing %u  overrun %u  lost %zu  ring full %u  "
+                   "longest handler %.1f us",
+                   planted, parity, r.counts[PL_SERIAL_COUNT_FRAMING], overruns, lost, full,
+                   r.handler_max * 1e6 / r.clock_hz);
+    result(run.name,
+           overruns == 0u && lost == full && parity == planted && r.error_events != 0u &&
+               (test->mask_us != 0u || lost == 0u),
+           details);
+}
+
+/*
+ * Parity errors with 8 data bits. The host transmits a constant parity bit, which is incorrect for
+ * about half of the characters.
+ */
+static void test_parity_8_bits(pl_serial_parity_t parity)
+{
+    const bool  odd = parity == PL_SERIAL_PARITY_ODD;
+    const run_t run = {
+        .name = odd ? "parity errors 115200 8O1" : "parity errors 115200 8E1",
+        .host = {.baud = 115200u, .data_bits = 8u, .parity = PL_SERIAL_PARITY_SPACE},
+        .target = {.baud = 115200u, .data_bits = 8u, .parity = (uint32_t)parity},
+    };
+    enum { COUNT = 10000 };
+    uint32_t expected = 0;
+    char     details[200];
+
+    sequence(8u, tx_block, COUNT);
+    for (size_t i = 0; i < COUNT; ++i) {
+        expected += (__builtin_parity(tx_block[i]) != 0) != odd ? 1u : 0u;
+    }
+    run_begin(&run);
+    (void)transfer(tx_block, COUNT, rx_block, sizeof rx_block);
+    const bench_report_t r = run_end(&run);
+    const uint32_t       errors = r.counts[PL_SERIAL_COUNT_PARITY];
+
+    (void)snprintf(details, sizeof details,
+                   "sent %u  parity errors %u  target %u  mismatches %u  longest handler %.1f us",
+                   expected, errors, r.received, r.mismatches, r.handler_max * 1e6 / r.clock_hz);
+    result(run.name,
+           errors == expected && errors_total(&r) == errors && r.received == COUNT &&
+               r.mismatches == 0u,
            details);
 }
 
@@ -596,9 +693,6 @@ static void test_soak(double seconds)
 
 int main(int argc, char **argv)
 {
-    const pl_serial_buffers_t buffers = {
-        .rx = rx_ring, .rx_size = sizeof rx_ring, .tx = tx_ring, .tx_size = sizeof tx_ring};
-
     if (argc < 2) {
         (void)fprintf(stderr, "usage: %s <device> [soak time in seconds]\n", argv[0]);
         return 2;
@@ -606,13 +700,15 @@ int main(int argc, char **argv)
     if (pl_serial_posix_open(&device, argv[1]) != PL_SERIAL_OK) {
         fail("device cannot be opened");
     }
-    pl_serial_init(&port, &pl_serial_posix, &device, &buffers);
+    port_init(sizeof rx_ring);
 
     self_test("target: configuration", BENCH_TEST_CONFIG);
     self_test("target: quiet line", BENCH_TEST_QUIET);
     self_test("target: loopback, all formats", BENCH_TEST_LOOPBACK);
     self_test("target: receive ring full, 9N1", BENCH_TEST_FULL);
     self_test("target: interrupts disabled", BENCH_TEST_POLL);
+    self_test("target: copy interrupted", BENCH_TEST_PREEMPT);
+    self_test("target: events and flags", BENCH_TEST_FLAGS);
     self_test("target: transmit discard", BENCH_TEST_DISCARD);
     self_test("target: stop and restart", BENCH_TEST_RESTART);
     self_test("target: transmitter idle event", BENCH_TEST_TX_IDLE);
@@ -641,12 +737,27 @@ int main(int argc, char **argv)
     test_latency(1000u, false);
     test_latency(4000u, true);
     test_full_ring();
+    test_host_not_reading(run_8n1("host not reading, 4000", 115200u, BENCH_ECHO), 4000);
+    test_host_not_reading(run_8n1("host not reading, 20000", 115200u, BENCH_ECHO), 20000);
+    test_host_not_reading(run_8n1("host not reading, 60000", 460800u, BENCH_ECHO), 60000);
     test_break();
-    test_parity_errors(run_8n1("parity errors 115200", 115200u, 0u), 20000);
-    test_parity_errors(run_8n1("parity errors 921600", 921600u, 0u), 50000);
-    test_parity_errors(run_8n1("parity errors 921600, echo", 921600u, BENCH_ECHO), 50000);
 
-    static const uint32_t bauds[] = {19200u, 115200u, 460800u, 921600u};
+    static const parity_test_t parity_tests[] = {
+        {"parity errors 115200", 115200u, 0u, 20000, 500, 0u},
+        {"parity errors 115200, all", 115200u, 0u, 20000, 1, 0u},
+        {"parity errors 921600", 921600u, 0u, 100000, 100, 0u},
+        {"parity errors 921600, all", 921600u, 0u, 60000, 1, 0u},
+        {"parity errors 921600, echo", 921600u, BENCH_ECHO, 100000, 25, 0u},
+        {"parity errors 921600, late", 921600u, BENCH_ECHO, 100000, 25, 500u},
+    };
+
+    for (size_t i = 0; i < sizeof parity_tests / sizeof parity_tests[0]; ++i) {
+        test_parity_errors(&parity_tests[i]);
+    }
+    test_parity_8_bits(PL_SERIAL_PARITY_EVEN);
+    test_parity_8_bits(PL_SERIAL_PARITY_ODD);
+
+    static const uint32_t bauds[] = {19200u, 115200u, 460800u, 576000u, 921600u};
 
     for (size_t i = 0; i < sizeof bauds / sizeof bauds[0]; ++i) {
         test_rx_idle(bauds[i], false);
