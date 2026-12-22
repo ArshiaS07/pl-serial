@@ -54,3 +54,4 @@ target_compile_options(pl_serial_warnings INTERFACE
 
 include(cmake/targets.cmake)
 
+add_subdirectory(core)
