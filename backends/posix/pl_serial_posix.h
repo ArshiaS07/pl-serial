@@ -26,6 +26,12 @@
  *                                whole milliseconds; an RS-485 mode already enabled in the driver
  *                                remains active until pl_serial_rs485_set() is called
  *
+ * Without receive flow control, characters that do not fit into the receive ring are counted as
+ * PL_SERIAL_COUNT_RX_FULL. If the I/O thread is not executed until the input queue of the kernel is
+ * full, which takes approx. 40 ms at 921600 baud and 340 ms at 115200 baud, characters may be lost
+ * in the device. One PL_SERIAL_COUNT_OVERRUN is then counted, whether or not the driver reports a
+ * loss.
+ *
  * Linux asserts DTR and RTS when the device is opened. pl_serial_tx_idle() reports the state of the
  * driver's output queue and does not cover characters buffered in a USB adapter.
  */
@@ -53,6 +59,7 @@ typedef struct {
     PL_ATOMIC(int) error; /**< errno of the last failed operation. */
     uint32_t          caps;
     bool              configured; /**< Device configured since it was opened. */
+    bool              flow_rx;    /**< Receive flow control is configured. */
     pl_serial_port_t *port;       /**< Set by start(). */
     pthread_t         thread;
     PL_ATOMIC(bool) stopping;  /**< Requests the I/O thread to exit. */

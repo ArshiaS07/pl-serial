@@ -2,8 +2,8 @@
  * @file  test_pl_serial_posix_driver.c
  * @brief Linux backend tests with a simulated serial driver.
  *
- * The program defines ioctl(), tcgetattr() and tcsetattr(), which take precedence over the C
- * library at link time. The simulation adds frame formats, error counters, an output queue, modem
+ * The program defines ioctl(), read(), tcgetattr() and tcsetattr(), which take precedence over the
+ * C library at link time. The simulation adds frame formats, error counters, an output queue, modem
  * lines, an RS-485 mode and breaks to a pseudo-terminal, which transfers the data.
  */
 #include "test_posix_port.h"
@@ -26,6 +26,8 @@ static struct {
     bool                          hold_counts; /* block calls of TIOCGICOUNT */
     unsigned                      held;        /* number of blocked calls */
     int                           queued;      /* characters in the output queue */
+    int                           input;       /* characters in the input queue */
+    int                           read_errno;  /* error returned by read(), 0 for none */
     int                           lines;       /* TIOCM bits */
     bool                          loopback;    /* RTS connected to CTS, DTR to DSR and DCD */
     struct serial_rs485           rs485;
@@ -50,6 +52,8 @@ static void reset_driver(void)
     drv.hold_counts = false;
     drv.held = 0u;
     drv.queued = 0;
+    drv.input = 0;
+    drv.read_errno = 0;
     drv.lines = 0;
     drv.loopback = false;
     (void)memset(&drv.rs485, 0, sizeof drv.rs485);
@@ -124,6 +128,9 @@ static int driver_ioctl(unsigned long request, void *arg, bool *handled)
     case TIOCOUTQ:
         *(int *)arg = drv.queued;
         return 0;
+    case FIONREAD:
+        *(int *)arg = drv.input;
+        return 0;
     case TIOCMGET:
         *(int *)arg = line_levels();
         return drv.no_lines ? not_supported() : 0;
@@ -174,6 +181,17 @@ int ioctl(int fd, unsigned long request, ...)
     }
     WITH_DRIVER(result = driver_ioctl(request, arg, &handled));
     return handled ? result : (int)syscall(SYS_ioctl, fd, request, arg);
+}
+
+ssize_t read(int fd, void *dst, size_t size)
+{
+    const int error = driver_int(&drv.read_errno);
+
+    if (error != 0) {
+        errno = error;
+        return -1;
+    }
+    return (ssize_t)syscall(SYS_read, fd, dst, size);
 }
 
 int tcsetattr(int fd, int actions, const struct termios *t)
@@ -399,6 +417,61 @@ static void test_error_counters(void)
     PL_CHECK_EQ(s.count[PL_SERIAL_COUNT_OVERRUN], 4 + 5);
     PL_CHECK_EQ(s.count[PL_SERIAL_COUNT_RX_FULL], 0);
     PL_CHECK_EQ(s.count[PL_SERIAL_COUNT_NOISE], 0);
+    tear_down(&p);
+}
+
+/* The input queue has reached the limit at which the kernel stops the driver. */
+static void test_input_queue_limit(void)
+{
+    static const struct {
+        int              queued;
+        pl_serial_flow_t flow_rx;
+        unsigned         overruns;
+    } cases[] = {
+        {3968, PL_SERIAL_FLOW_NONE, 0u},
+        {3969, PL_SERIAL_FLOW_NONE, 1u},
+        {3969, PL_SERIAL_FLOW_XON_XOFF, 0u}, /* the peer has been paused */
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        static posix_port_t p;
+        pl_serial_config_t  c = config_8n1;
+        pl_serial_stats_t   s;
+        set_up_on_driver(&p);
+
+        c.flow_rx = cases[i].flow_rx;
+        run(&p, &c);
+        WITH_DRIVER(drv.input = cases[i].queued);
+        peer_write(&p, "x", 1u);
+        WAIT_FOR(pl_serial_rx_count(&p.port) == 1u);
+        pl_serial_stats(&p.port, &s);
+        PL_CHECK_EQ(s.count[PL_SERIAL_COUNT_OVERRUN], cases[i].overruns);
+        WAIT_FOR(event_count(&p, PL_SERIAL_EVENT_RX) == 1u);
+        PL_CHECK_EQ(event_count(&p, PL_SERIAL_EVENT_ERROR), cases[i].overruns);
+        WITH_DRIVER(drv.input = 0);
+        tear_down(&p);
+    }
+}
+
+/* A read error that is not permanent has no effect, any other one is a fault. */
+static void test_read_error(void)
+{
+    static posix_port_t p;
+    set_up_on_driver(&p);
+
+    run(&p, &config_8n1);
+    WITH_DRIVER(drv.read_errno = EINTR);
+    peer_write(&p, "x", 1u);
+    sleep_ms(QUIET_MS);
+    PL_CHECK_EQ(pl_serial_fault(&p.port), PL_SERIAL_OK);
+    WITH_DRIVER(drv.read_errno = 0);
+    WAIT_FOR(pl_serial_rx_count(&p.port) == 1u);
+
+    WITH_DRIVER(drv.read_errno = EIO);
+    peer_write(&p, "y", 1u);
+    WAIT_FOR(pl_serial_fault(&p.port) == PL_SERIAL_ERR_IO);
+    PL_CHECK_EQ(p.ctx.error, EIO);
+    WITH_DRIVER(drv.read_errno = 0);
     tear_down(&p);
 }
 
@@ -630,6 +703,8 @@ int main(void)
     test_lines_event();
     test_lines_loopback();
     test_error_counters();
+    test_input_queue_limit();
+    test_read_error();
     test_error_counted_before_data();
     test_tx_idle_driver_queue();
     test_rx_discard_in_transit();

@@ -370,6 +370,107 @@ static void test_start_flushes_driver(void)
     tear_down(&p);
 }
 
+/* Writes a counter sequence from the peer until the terminal accepts no more, at most len bytes. */
+static size_t peer_fill(const posix_port_t *p, size_t len)
+{
+    size_t sent = 0u;
+
+    for (int waited = 0; sent < len && waited < QUIET_MS;) {
+        uint8_t block[64];
+
+        for (size_t i = 0; i < sizeof block; ++i) {
+            block[i] = (uint8_t)(sent + i);
+        }
+        const ssize_t n =
+            write(p->peer, block, len - sent < sizeof block ? len - sent : sizeof block);
+        if (n > 0) {
+            sent += (size_t)n;
+        } else {
+            sleep_ms(1);
+            ++waited;
+        }
+    }
+    return sent;
+}
+
+/* Reads until no more characters arrive. Returns their number, or 0 if one is out of sequence. */
+static size_t read_sequence(posix_port_t *p)
+{
+    size_t got = 0u;
+    bool   correct = true;
+
+    for (int waited = 0; waited < QUIET_MS;) {
+        uint8_t      byte = 0u;
+        const size_t n = pl_serial_read(&p->port, &byte, 1u);
+
+        correct = correct && (n == 0u || byte == (uint8_t)got);
+        got += n;
+        if (n == 0u) {
+            sleep_ms(1);
+            ++waited;
+        }
+    }
+    return correct ? got : 0u;
+}
+
+/* Every character that does not fit into the receive ring is counted. */
+static void test_rx_full(void)
+{
+    enum { SENT = 3000 }; /* less than the input queue of the kernel holds */
+    static posix_port_t p;
+    pl_serial_stats_t   s;
+    set_up(&p);
+
+    run(&p, &config_8n1);
+    PL_CHECK_EQ(peer_fill(&p, SENT), SENT);
+    WAIT_FOR((pl_serial_stats(&p.port, &s), s.count[PL_SERIAL_COUNT_RX_FULL] == SENT - RING));
+    PL_CHECK(event_count(&p, PL_SERIAL_EVENT_ERROR) != 0u);
+    PL_CHECK_EQ(s.count[PL_SERIAL_COUNT_OVERRUN], 0);
+    PL_CHECK_EQ(read_sequence(&p), RING);
+    tear_down(&p);
+}
+
+/* With receive flow control, the peer is paused and no character is lost. */
+static void test_rx_full_flow_control(void)
+{
+    static posix_port_t p;
+    pl_serial_config_t  c = config_8n1;
+    pl_serial_stats_t   s;
+    set_up(&p);
+
+    c.flow_rx = PL_SERIAL_FLOW_XON_XOFF;
+    run(&p, &c);
+    const size_t sent = peer_fill(&p, 2000u);
+
+    PL_CHECK(sent > RING);
+    PL_CHECK_EQ(read_sequence(&p), sent);
+    pl_serial_stats(&p.port, &s);
+    PL_CHECK_EQ(s.count[PL_SERIAL_COUNT_RX_FULL], 0);
+    PL_CHECK_EQ(s.count[PL_SERIAL_COUNT_OVERRUN], 0);
+    tear_down(&p);
+}
+
+/* Characters in the kernel are transferred to the ring or counted when the port is stopped. */
+static void test_stop_with_input(void)
+{
+    enum { SENT = 1000 };
+    static posix_port_t p;
+    pl_serial_config_t  c = config_8n1;
+    pl_serial_stats_t   s;
+    set_up(&p);
+
+    c.flow_rx = PL_SERIAL_FLOW_XON_XOFF; /* keeps the characters in the kernel */
+    run(&p, &c);
+    PL_CHECK_EQ(peer_fill(&p, SENT), SENT);
+    WAIT_FOR(pl_serial_rx_count(&p.port) == RING);
+    sleep_ms(QUIET_MS);
+    pl_serial_stop(&p.port);
+    pl_serial_stats(&p.port, &s);
+    PL_CHECK_EQ(s.count[PL_SERIAL_COUNT_RX_FULL], SENT - RING);
+    PL_CHECK_EQ(read_sequence(&p), RING);
+    tear_down(&p);
+}
+
 static void test_full_duplex(void)
 {
     enum { TOTAL = 200000, BLOCK = 64 };
@@ -394,8 +495,10 @@ static void test_full_duplex(void)
         for (size_t i = 0; i < BLOCK; ++i) {
             block[i] = (uint8_t)(far_sent + i);
         }
-        const ssize_t put =
-            write(p.peer, block, TOTAL - far_sent < BLOCK ? TOTAL - far_sent : (size_t)BLOCK);
+        /* At most one ring of unread characters, since the excess would be discarded. */
+        const size_t  window = RING - (far_sent - app_got);
+        const size_t  left = TOTAL - far_sent < window ? TOTAL - far_sent : window;
+        const ssize_t put = write(p.peer, block, left < BLOCK ? left : (size_t)BLOCK);
         far_sent += put > 0 ? (size_t)put : 0u;
 
         const size_t n = pl_serial_read(&p.port, block, sizeof block);
@@ -438,6 +541,9 @@ int main(void)
     test_rx_discard();
     test_fault_and_recovery();
     test_start_flushes_driver();
+    test_rx_full();
+    test_rx_full_flow_control();
+    test_stop_with_input();
     test_full_duplex();
     return PL_CHECK_RESULT();
 }

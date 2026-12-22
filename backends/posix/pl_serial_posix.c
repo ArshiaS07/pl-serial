@@ -6,6 +6,11 @@
  * after queueing or discarding characters and to stop the port. Two conditions cannot be waited for
  * with poll() and are checked every IO_STEP_MS while relevant: free space in a full receive ring,
  * and an empty output queue in the driver.
+ *
+ * The input queue of the kernel is limited, and characters lost behind it are not reported by all
+ * drivers. Without receive flow control, the thread therefore reads at any time and counts the
+ * characters that do not fit into the receive ring. With receive flow control, they remain in the
+ * kernel, which pauses the peer.
  */
 #include "pl_serial_posix.h"
 #include "pl_serial_backend.h"
@@ -33,6 +38,12 @@
 
 /* Polling interval of the I/O thread: one full-speed USB frame. */
 #define IO_STEP_MS 1
+
+/*
+ * Number of characters in the input queue at which the kernel stops the driver, which can cause
+ * losses in the device: N_TTY_BUF_SIZE - TTY_THRESHOLD_THROTTLE (Linux, drivers/tty/n_tty.c).
+ */
+#define INPUT_QUEUE_LIMIT (4096 - 128)
 
 /* Sampling interval of the modem inputs. */
 #define LINES_STEP_MS 10
@@ -123,28 +134,61 @@ static bool failed(ssize_t n)
     return n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR;
 }
 
-/**
- * Reads from the device into the receive ring. Returns events; *error is set to errno on failure.
- */
-static uint32_t receive(pl_serial_posix_t *ctx, int *error)
+/** Returns the number of characters in the input queue of the kernel, 0 on error. */
+static int input_queued(const pl_serial_posix_t *ctx)
 {
-    uint8_t     *dst = NULL;
-    const size_t room = pl_ringbuf_reserve(&ctx->port->rx, &dst);
+    int queued = 0;
+
+    return ioctl(ctx->fd, FIONREAD, &queued) == 0 ? queued : 0;
+}
+
+/** Counts lost characters. Returns the resulting event. */
+static uint32_t count_lost(pl_serial_posix_t *ctx, pl_serial_count_t kind, size_t n)
+{
+    pl_serial_backend_count(ctx->port, kind, (uint16_t)n);
+    return PL_SERIAL_EVENT_ERROR;
+}
+
+/**
+ * Reads a block from the device into the receive ring. If the ring is full, the characters are
+ * discarded and counted. Returns the number of characters read. Adds to *events; *error is set to
+ * errno on failure.
+ */
+static size_t receive(pl_serial_posix_t *ctx, uint32_t *events, int *error)
+{
+    uint8_t    excess[256];
+    uint8_t   *dst = NULL;
+    size_t     room = pl_ringbuf_reserve(&ctx->port->rx, &dst);
+    const bool full = room == 0u;
+
+    if (full) {
+        dst = excess;
+        room = sizeof excess;
+    }
+    /* If the peer is paused by flow control, a full input queue does not indicate a loss. */
+    const bool stopped = !ctx->flow_rx && input_queued(ctx) > INPUT_QUEUE_LIMIT;
     /* The device is non-blocking, so the lock is held for the duration of one system call. */
     /* NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) */
-    const ssize_t n = room == 0u ? 0 : read(ctx->fd, dst, room);
+    const ssize_t n = read(ctx->fd, dst, room);
 
     if (failed(n)) {
         *error = errno;
     }
     /* Errors are counted before the affected characters are committed. */
-    uint32_t events = count_errors(ctx);
-
-    if (n > 0) {
-        pl_ringbuf_commit(&ctx->port->rx, (size_t)n);
-        events |= PL_SERIAL_EVENT_RX;
+    *events |= count_errors(ctx);
+    if (stopped) {
+        *events |= count_lost(ctx, PL_SERIAL_COUNT_OVERRUN, 1u);
     }
-    return events;
+    if (n <= 0) {
+        return 0u;
+    }
+    if (full) {
+        *events |= count_lost(ctx, PL_SERIAL_COUNT_RX_FULL, (size_t)n);
+    } else {
+        pl_ringbuf_commit(&ctx->port->rx, (size_t)n);
+        *events |= PL_SERIAL_EVENT_RX;
+    }
+    return (size_t)n;
 }
 
 /** Writes from the transmit ring to the device. *error is set to errno on failure. */
@@ -169,7 +213,7 @@ static uint32_t io_pass(pl_serial_posix_t *ctx, short revents, int *error)
     uint32_t events = 0u;
 
     if ((revents & POLLIN) != 0) {
-        events |= receive(ctx, error);
+        (void)receive(ctx, &events, error);
     } else {
         events |= count_errors(ctx); /* breaks and overruns may occur without data */
     }
@@ -219,7 +263,8 @@ static void *io_thread(void *arg)
         int           timeout = watch_lines ? LINES_STEP_MS : -1;
 
         (void)pthread_mutex_lock(&ctx->lock);
-        const bool room = pl_ringbuf_space(&port->rx) != 0u;
+        /* With flow control, characters that do not fit into the ring remain in the kernel. */
+        const bool room = !ctx->flow_rx || pl_ringbuf_space(&port->rx) != 0u;
         const bool pending = pl_ringbuf_count(&port->tx) != 0u;
         if (!room || (ctx->tx_active && !pending)) {
             timeout = IO_STEP_MS;
@@ -338,6 +383,7 @@ static pl_serial_status_t posix_configure(void *ctx_, const pl_serial_config_t *
         tcgetattr(ctx->fd, &got) != 0) {
         return io_error(ctx);
     }
+    ctx->flow_rx = config->flow_rx != PL_SERIAL_FLOW_NONE;
     ctx->configured = cfgetospeed(&got) == speed && cfgetispeed(&got) == speed &&
                       ((got.c_cflag ^ t.c_cflag) & cflags) == 0u &&
                       ((got.c_iflag ^ t.c_iflag) & iflags) == 0u;
@@ -389,6 +435,15 @@ static void posix_stop(void *ctx_)
     atomic_store(&ctx->stopping, true);
     wake(ctx);
     (void)pthread_join(ctx->thread, NULL);
+    /* Characters already received by the kernel remain readable or are counted. */
+    uint32_t events = 0u;
+    int      error = 0;
+    size_t   n = 1u;
+
+    for (size_t left = (size_t)input_queued(ctx); left != 0u && n != 0u;
+         left -= n < left ? n : left) {
+        n = receive(ctx, &events, &error);
+    }
     (void)ioctl(ctx->fd, TIOCCBRK); /* no effect without a break */
 }
 
@@ -609,6 +664,7 @@ pl_serial_status_t pl_serial_posix_open(pl_serial_posix_t *ctx, const char *path
     ctx->wake[1] = -1;
     ctx->port = NULL;
     ctx->configured = false;
+    ctx->flow_rx = false;
     ctx->tx_active = false;
     ctx->lines = 0;
     (void)memset(ctx->counted, 0, sizeof ctx->counted);
