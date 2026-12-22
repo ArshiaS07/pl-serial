@@ -37,6 +37,12 @@ add_executable(${CMAKE_PROJECT_NAME})
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 
+# Library under test
+set(PL_SERIAL_STM32_HAL_TARGET stm32cubemx)
+set(PL_SERIAL_STM32_HAL_HEADER stm32f4xx_hal.h)
+set(PL_SERIAL_WARNINGS_AS_ERRORS ON)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../.. pl-serial)
+
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
@@ -45,11 +51,14 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    App/bench_target.c
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
+    App
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../bench
 )
 
 # Add project symbols (macros)
@@ -65,4 +74,6 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
 
     # Add user defined libraries
+    pl::serial_stm32
+    pl::crc
 )

@@ -95,6 +95,30 @@ Dependencies are included as submodules; clone with `--recurse-submodules`.
 cmake --workflow --preset host
 ```
 
+### Hardware tests
+
+The STM32 backend is tested on an EVK407I board (STM32F407) connected to a
+serial adapter: PC10 (TX), PC11 (RX) and GND, 3.3 V levels. The test bench
+transmits data in both directions, provokes errors and runs self-tests on the
+target. It exits with status 0 if all tests have passed.
+
+```sh
+cd tests/targets/evk407i
+cmake --preset Release
+cmake --build --preset Release
+probe-rs download --chip STM32F407IGTx build/Release/evk407i.elf
+probe-rs reset --chip STM32F407IGTx
+cd ../../..
+build/host/tests/bench/pl_serial_bench /dev/ttyUSB0        # approx. 45 s
+build/host/tests/bench/pl_serial_bench /dev/ttyUSB0 600    # plus 10 min echo
+```
+
+The adapter must support 921600 baud and mark and space parity, for example a
+CP2102. The project in `tests/targets/evk407i` is generated with STM32CubeMX
+6.18.1 from `evk407i.ioc`; the test firmware is in `App/`.
+
+### Checks
+
 Formatting and file checks are configured for
 [pre-commit](https://pre-commit.com).
 
