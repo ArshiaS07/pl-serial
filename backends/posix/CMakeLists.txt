@@ -13,7 +13,7 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 
 if(PL_SERIAL_BUILD_TESTS)
-    foreach(test IN ITEMS test_pl_serial_posix)
+    foreach(test IN ITEMS test_pl_serial_posix test_pl_serial_posix_driver)
         pl_serial_add_test(${test} LIBRARIES pl::serial_posix)
         # Required for ptsname_r().
         target_compile_definitions(${test} PRIVATE _GNU_SOURCE)
