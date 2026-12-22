@@ -20,6 +20,7 @@ HAL, driver or operating system
 |---|---|---|
 | `pl::serial` | `core/` | Platform-independent core |
 | `pl::serial_posix` | `backends/posix/` | Linux: termios, one I/O thread per port |
+| `pl::serial_stm32` | `backends/stm32/` | STM32F4: STM32Cube HAL, DMA in both directions |
 
 A backend is a constant function table and a context per port. Several
 backends can be used in one program. The library allocates no memory; port,
@@ -171,3 +172,63 @@ Error counters depend on the kernel driver:
 | `ftdi_sio`, `cdc-acm` | Supported |
 | `cp210x` | Supported; some CP2102 devices report no errors, the counters remain 0 |
 | `pl2303`, `ch341` | Not supported, `PL_SERIAL_CAP_ERRORS` is not set |
+
+## STM32 backend
+
+| Property | Behavior |
+|---|---|
+| Baud rate | Up to 1/16 of the UART clock, deviation at most 1.5% |
+| Frame formats | 7E, 7O, 8N, 8E, 8O, 9N with 1 or 2 stop bits |
+| RTS/CTS | Transmitter only (CTS) |
+| Modem lines | GPIO pins, active low; inputs report changes by external interrupt |
+| RS-485 | Driver enable on a GPIO pin; delays are not supported |
+| Break | Received as framing error with character 0; transmission is not supported |
+| Transmitter idle | Last stop bit transmitted (TC flag) |
+| Idle line | Reported one character time after the last character |
+
+### Reception
+
+```
+USART --DMA--> circular buffer --interrupt--> receive ring --> application
+```
+
+The DMA controller writes continuously. The half transfer, transfer complete
+and idle line interrupts copy new characters into the ring;
+`pl_serial_read()` and `pl_serial_rx_count()` do the same for characters that
+have not caused an interrupt yet.
+
+The DMA buffer is separate from the receive ring because the DMA controller
+cannot be prevented from overwriting unread characters. Losses are detected at
+two points:
+
+| Cause | Detection | Counter |
+|---|---|---|
+| Receive ring full | Excess characters are dropped by the copy | `RX_FULL`, exact |
+| Interrupt served at least half a buffer late | Both DMA events are pending | `OVERRUN`, once per occurrence |
+
+Half of the DMA buffer must therefore hold the characters received during the
+longest interrupt latency:
+
+| Buffer | 115200 baud | 921600 baud |
+|---|---|---|
+| 64 bytes | 2.8 ms | 0.35 ms |
+| 256 bytes | 11.1 ms | 1.39 ms |
+| 1024 bytes | 44.4 ms | 5.56 ms |
+
+### Line errors
+
+The HAL aborts reception on every parity, framing, noise or overrun error. The
+backend counts the error, copies the characters received before the abort and
+restarts reception. If the restart takes longer than one character:
+
+- up to two characters after the affected one are lost, not all of which are
+  counted;
+- `PL_SERIAL_EVENT_RX_IDLE` may not be reported if the affected character is
+  the last one of a frame. Protocols that detect the end of a frame by this
+  event must also start their timeout at `PL_SERIAL_EVENT_ERROR`.
+
+### Receive flow control
+
+RTS indicates that the data register of the USART is full. The DMA controller
+always empties the data register, so RTS would not pause the peer when the
+receive ring is full. `flow_rx` is therefore rejected.

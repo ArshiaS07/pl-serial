@@ -13,7 +13,7 @@ Portable serial port library in C for microcontrollers and PCs.
 | Backend | Status |
 |---|---|
 | Linux (termios) | Available |
-| STM32 (HAL, DMA) | In development |
+| STM32F4 (STM32Cube HAL, DMA) | Available |
 | Windows (Win32) | Planned |
 | ATmega128A | Planned |
 
@@ -49,6 +49,29 @@ bool open_port(const char *path)
     pl_serial_init(&port, &pl_serial_posix, &ctx, &buffers);
     return pl_serial_configure(&port, &config) == PL_SERIAL_OK &&
            pl_serial_start(&port) == PL_SERIAL_OK;
+}
+```
+
+On an STM32F4, the backend uses the handle and the HAL of a project generated
+by STM32CubeMX. The required settings are listed in
+`backends/stm32/pl_serial_stm32.h`:
+
+```cmake
+set(PL_SERIAL_STM32_HAL_TARGET stm32cubemx)
+set(PL_SERIAL_STM32_HAL_HEADER stm32f4xx_hal.h)
+add_subdirectory(external/pl-serial)
+target_link_libraries(app PRIVATE pl::serial pl::serial_stm32)
+```
+
+```c
+static uint8_t dma[256];
+static pl_serial_stm32_t ctx;
+
+const pl_serial_stm32_hw_t hw = {
+    .huart = &huart3, .rx_buffer = dma, .rx_buffer_size = sizeof dma};
+
+if (pl_serial_stm32_init(&ctx, &hw) == PL_SERIAL_OK) {
+    pl_serial_init(&port, &pl_serial_stm32, &ctx, &buffers);
 }
 ```
 
