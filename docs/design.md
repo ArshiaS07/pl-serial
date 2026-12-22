@@ -76,7 +76,7 @@ Losses detected by the library increment a counter and are reported by
 
 | Location | Cause | Counter |
 |---|---|---|
-| Receive ring | Application reads too slowly | `RX_FULL`, number of characters |
+| Receive ring | Application reads too slowly; prevented by `flow_rx` | `RX_FULL`, number of characters |
 | Linux: input queue of the kernel | I/O thread not executed in time | `OVERRUN`, once per read with a full queue |
 | Linux: device | Driver does not empty the device in time | `OVERRUN`, if reported by the driver |
 | STM32: DMA buffer | Interrupt served too late | `OVERRUN`, once per occurrence |
@@ -221,7 +221,7 @@ to be suspended for approx. 40 ms at 921600 baud or 340 ms at 115200 baud.
 |---|---|
 | Baud rate | Up to 1/16 of the UART clock, deviation at most 1.5% |
 | Frame formats | 7E, 7O, 8N, 8E, 8O, 9N with 1 or 2 stop bits |
-| RTS/CTS | Transmitter only, if CTS is enabled in the generated configuration |
+| RTS/CTS | Transmitter: if CTS is enabled in the generated configuration. Receiver: if a pin is assigned to RTS |
 | Modem lines | GPIO pins, active low; inputs report changes by external interrupt |
 | RS-485 | Driver enable on a GPIO pin; delays are not supported |
 | Break | Received as framing error with character 0; transmission is not supported |
@@ -294,8 +294,34 @@ moment, which requires an interrupt served more than one character late.
 ### Receive flow control
 
 RTS of the UART indicates that its data register is full. The DMA controller
-always empties the data register, so RTS would not pause the peer when the
-receive ring is full. `flow_rx` is therefore rejected.
+always empties the data register, so this signal would not pause the peer when
+the receive ring is full. The backend therefore switches RTS itself, as a GPIO
+output, according to the free space of the receive ring. The capacity of the DMA
+buffer in characters is denoted by n: 256 bytes hold 256 characters, or 128 that
+occupy two bytes.
+
+| Free space | RTS |
+|---|---|
+| Less than 1.5 n | Released: the peer pauses |
+| At least 2 n | Asserted: the peer transmits |
+| In between | Unchanged |
+
+RTS is updated by every copy and every `pl_serial_read()`. Up to n characters
+can arrive between two copies: n/2 until the next interrupt and n/2 during its
+maximum latency. At least n/2 then remain free for characters that the peer
+transmits before it reacts to RTS. If it transmits more, they are stored as long
+as there is space and counted as `RX_FULL` otherwise.
+
+- The receive ring must hold at least 2 n characters. `pl_serial_start()`
+  returns `PL_SERIAL_ERR_UNSUPPORTED` for a smaller ring.
+- An application that waits for k characters before it reads them requires a
+  ring of k + 2 n characters. In a smaller ring, RTS may be released before the
+  characters have arrived, and neither side continues.
+- RTS is released while the port is stopped and after a fault. Characters that
+  the peer transmits nevertheless are discarded.
+- RTS is configured as a GPIO output in STM32CubeMX, not as a signal of the
+  UART. With the initial output level high, the peer is paused until the port is
+  started.
 
 ### Stopping and releasing the UART
 

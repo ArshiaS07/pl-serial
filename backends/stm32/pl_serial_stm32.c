@@ -17,6 +17,9 @@
  * by a transmission (ES0182 section 2.11.2). An error would be missed if the interrupt is served
  * later than that. The received data include the parity bit, which is checked by the copy.
  *
+ * Receive flow control: RTS of the UART only indicates a full data register, which the DMA controller
+ * empties at once. RTS is therefore a GPIO output, switched by the free space of the receive ring.
+ *
  * Transmission: the DMA controller reads contiguous blocks directly from the transmit ring. The HAL
  * reports completion after the last stop bit (TC flag, RM0090 Rev 23 section 30.6.1).
  *
@@ -50,6 +53,10 @@
 
 /* Error flags of the status register, without the parity error. */
 #define LINE_ERRORS (USART_SR_FE | USART_SR_NE | USART_SR_ORE)
+
+/* Index of RTS in the array of modem lines. */
+#define RTS_INDEX 1u
+_Static_assert(PL_SERIAL_LINE_RTS == 1u << RTS_INDEX, "index of RTS");
 
 /* Registered contexts. Modified by pl_serial_stm32_init() only. */
 static pl_serial_stm32_t *contexts;
@@ -96,12 +103,45 @@ static void rs485_drive(const pl_serial_stm32_t *ctx, bool on)
     }
 }
 
+/** Asserts or releases RTS if it is used for flow control. */
+static void rts_drive(const pl_serial_stm32_t *ctx, bool on)
+{
+    if (ctx->flow_rx) {
+        HAL_GPIO_WritePin(ctx->lines[RTS_INDEX].port, ctx->lines[RTS_INDEX].pin,
+                          on ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    }
+}
+
+/**
+ * Pauses or resumes the peer according to the free space of the receive ring. Interrupt context, or
+ * interrupts disabled.
+ *
+ * With n as the capacity of the DMA buffer, up to n characters can arrive between two calls: n/2 to
+ * the next interrupt and n/2 during its maximum latency. If the peer is not paused with 1.5 n free,
+ * at least n/2 remain at the next call for the characters that it transmits before it reacts.
+ */
+static void rts_update(const pl_serial_stm32_t *ctx)
+{
+    if (!ctx->flow_rx) {
+        return;
+    }
+    const size_t space = pl_ringbuf_space(&ctx->port->rx) / ctx->char_size;
+    const size_t n = ctx->rx_length;
+
+    if (space < n + n / 2u || pl_serial_fault(ctx->port) != PL_SERIAL_OK) {
+        rts_drive(ctx, false);
+    } else if (space >= 2u * n) {
+        rts_drive(ctx, true);
+    }
+}
+
 /** Sets the fault state. Interrupt context, or interrupts disabled. */
 static void fault(pl_serial_stm32_t *ctx)
 {
     ctx->error = ctx->huart->ErrorCode;
     ctx->tx_active = false;
     rs485_drive(ctx, false);
+    rts_drive(ctx, false);
     pl_serial_backend_fault(ctx->port);
 }
 
@@ -184,6 +224,7 @@ static void rx_copy(pl_serial_stm32_t *ctx)
         rx_store(ctx, ctx->rx_position, (size_t)position - ctx->rx_position);
         ctx->rx_position = position;
     }
+    rts_update(ctx);
 }
 
 /** Reports the collected receive events. Interrupt context. */
@@ -405,13 +446,13 @@ static bool baud_supported(uint32_t clock, uint32_t baud)
     return (uint64_t)deviation * 1000u <= (uint64_t)baud * BAUD_ERROR_MAX_PERMILLE;
 }
 
-/**
- * Returns true if the flow control is supported. RTS indicates a full data register, not a full
- * receive ring. The DMA controller always empties the data register, so RTS cannot be used.
- */
+/** Returns true if the flow control is supported with the connected lines. */
 static bool flow_supported(const pl_serial_stm32_t *ctx, const pl_serial_config_t *config)
 {
-    return config->flow_rx == PL_SERIAL_FLOW_NONE &&
+    const bool rts_connected = ctx->lines[RTS_INDEX].port != NULL;
+
+    return (config->flow_rx == PL_SERIAL_FLOW_NONE ||
+            (config->flow_rx == PL_SERIAL_FLOW_RTS_CTS && rts_connected)) &&
            (config->flow_tx == PL_SERIAL_FLOW_NONE ||
             (config->flow_tx == PL_SERIAL_FLOW_RTS_CTS && ctx->cts_connected));
 }
@@ -464,6 +505,8 @@ static pl_serial_status_t stm32_configure(void *ctx_, const pl_serial_config_t *
     ctx->data_mask = config->data_bits == 7u ? 0x7Fu : 0xFFu;
     ctx->rx_width = rx_wide ? sizeof(uint16_t) : sizeof(uint8_t);
     ctx->rx_length = (uint16_t)(ctx->rx_buffer_size / ctx->rx_width);
+    ctx->flow_rx = config->flow_rx == PL_SERIAL_FLOW_RTS_CTS;
+    rts_drive(ctx, false);
     return PL_SERIAL_OK;
 }
 
@@ -472,6 +515,10 @@ static pl_serial_status_t stm32_start(void *ctx_, pl_serial_port_t *port)
     pl_serial_stm32_t  *ctx = ctx_;
     UART_HandleTypeDef *huart = ctx->huart;
 
+    /* In a smaller ring, RTS would remain released. */
+    if (ctx->flow_rx && pl_ringbuf_capacity(&port->rx) / ctx->char_size < 2u * ctx->rx_length) {
+        return PL_SERIAL_ERR_UNSUPPORTED;
+    }
     /* Registered at every start: HAL_UART_DeInit() and HAL_UART_Init() restore the defaults. */
     if (HAL_UART_RegisterRxEventCallback(huart, on_rx_event) != HAL_OK ||
         HAL_UART_RegisterCallback(huart, HAL_UART_TX_COMPLETE_CB_ID, on_error) != HAL_OK ||
@@ -489,7 +536,9 @@ static pl_serial_status_t stm32_start(void *ctx_, pl_serial_port_t *port)
     ctx->tx_aborting = false;
     const bool started = rx_start(ctx);
 
-    if (!started) {
+    if (started) {
+        rts_update(ctx);
+    } else {
         ctx->error = huart->ErrorCode;
         ctx->port = NULL;
     }
@@ -507,6 +556,7 @@ static void stm32_stop(void *ctx_)
     if (half_pending(ctx->huart->hdmarx) && complete_pending(ctx->huart->hdmarx)) {
         rx_overwritten(ctx);
     }
+    rts_drive(ctx, false);
     ctx->port = NULL; /* disables the handlers, which could restart a transfer */
     irq_restore(primask);
     /* Interrupts are enabled: the HAL waits for the DMA streams with a timeout based on SysTick. */
@@ -567,6 +617,15 @@ static void stm32_rx_poll(void *ctx_)
 
     /* The events are reported by the interrupt that follows every reception. */
     rx_copy(ctx);
+    irq_restore(primask);
+}
+
+static void stm32_rx_consumed(void *ctx_)
+{
+    const pl_serial_stm32_t *ctx = ctx_;
+    const uint32_t           primask = irq_disable();
+
+    rts_update(ctx);
     irq_restore(primask);
 }
 
@@ -647,6 +706,7 @@ const pl_serial_backend_t pl_serial_stm32 = {
     .tx_kick = stm32_tx_kick,
     .tx_idle = stm32_tx_idle,
     .rx_poll = stm32_rx_poll,
+    .rx_consumed = stm32_rx_consumed,
     .tx_discard = stm32_tx_discard,
     .lines_available = stm32_lines_available,
     .lines_get = stm32_lines_get,

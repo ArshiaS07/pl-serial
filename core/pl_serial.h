@@ -263,11 +263,12 @@ void pl_serial_notify_set(pl_serial_port_t *port, pl_serial_notify_fn fn, void *
 /**
  * @brief Starts a configured port.
  *
- * Clears both rings, the error counters and the fault state.
+ * Clears both rings, the error counters and the fault state. On failure the port remains stopped.
  *
  * @param port  Stopped, configured port.
- * @retval PL_SERIAL_OK      Port running.
- * @retval PL_SERIAL_ERR_IO  Platform error. The port remains stopped.
+ * @retval PL_SERIAL_OK               Port running.
+ * @retval PL_SERIAL_ERR_UNSUPPORTED  The receive ring is too small for flow_rx.
+ * @retval PL_SERIAL_ERR_IO           Platform error.
  */
 pl_serial_status_t pl_serial_start(pl_serial_port_t *port);
 

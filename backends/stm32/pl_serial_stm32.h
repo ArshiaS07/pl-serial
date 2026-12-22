@@ -26,7 +26,7 @@
  *   parity         none, even, odd
  *   stop bits      1, 2
  *   flow control   RTS/CTS for the transmitter if CTS is enabled in the generated configuration;
- *                  none for the receiver
+ *                  RTS/CTS for the receiver if a pin is assigned to rts
  *
  * Capabilities:
  *
@@ -37,6 +37,13 @@
  *   PL_SERIAL_CAP_RX_IDLE   always reported
  *   PL_SERIAL_CAP_LINES     at least one modem line is connected
  *   PL_SERIAL_CAP_RS485     a driver enable pin is connected; delays are not supported
+ *
+ * Receive flow control: with n as the capacity of the DMA buffer in characters, RTS is released when
+ * fewer than 1.5 n characters are free in the receive ring and asserted when 2 n are free. The peer
+ * may transmit n/2 more characters after RTS has been released. The ring must hold at least 2 n
+ * characters, otherwise pl_serial_start() returns PL_SERIAL_ERR_UNSUPPORTED. An application that
+ * waits for k characters before it reads requires a ring of k + 2 n characters. RTS is released
+ * while the port is stopped and after a fault.
  *
  * pl_serial_stop() ends both transfers. The UART remains initialized and the port can be started or
  * configured again at any time. To release the UART, stop the port and call HAL_UART_DeInit(). To
@@ -79,8 +86,8 @@ typedef struct {
  * data bits, or with 8 data bits and parity, occupy two bytes, which halves these times.
  *
  * Modem lines are optional and active low. Outputs are configured as push-pull or open-drain
- * outputs, inputs as external interrupts on both edges. A line connected to the UART itself for
- * hardware flow control is not listed here.
+ * outputs, inputs as external interrupts on both edges. RTS is always a GPIO output, also if it is
+ * used for flow control. CTS is not listed here if it is connected to the UART for flow control.
  */
 typedef struct {
     UART_HandleTypeDef   *huart; /**< Initialized by the generated code. */
@@ -111,6 +118,7 @@ typedef struct pl_serial_stm32_ctx {
     pl_serial_stm32_pin_t       de;
     bool                        cts_connected; /**< CTS is connected to the UART. */
     pl_serial_rs485_t           rs485;
+    bool                        flow_rx;   /**< The peer is paused by RTS. */
     uint8_t                     char_size; /**< Bytes per character. */
     pl_serial_parity_t          parity;
     uint8_t                     data_mask;   /**< Data bits of a character with parity. */

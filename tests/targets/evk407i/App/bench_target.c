@@ -324,14 +324,17 @@ static void block_interrupts(uint32_t us)
     __enable_irq();
 }
 
-/* Reads, checks and optionally returns all received characters. Returns false if there are none. */
+/*
+ * Reads, checks and optionally returns received characters, at most one receive ring. Returns false if
+ * there are none.
+ */
 static bool process_received(const bench_request_t *request, sequence_t *sequence)
 {
     static uint16_t chunk[CHUNK];
     const bool      echo = (request->flags & BENCH_ECHO) != 0u;
     const uint32_t  before = sequence->received;
 
-    for (;;) {
+    while (sequence->received - before < BENCH_RX_RING) {
         const size_t space = echo ? pl_serial_tx_space(&port) : CHUNK;
         const size_t count = pl_serial_read(&port, chunk, space < CHUNK ? space : CHUNK);
 
@@ -343,6 +346,7 @@ static bool process_received(const bench_request_t *request, sequence_t *sequenc
         }
         sequence_check(sequence, chunk, count, request);
     }
+    return true;
 }
 
 /* Waits up to 10 ms for a burst and measures the time from its last character to the idle event. */
@@ -433,6 +437,40 @@ static void run_transfer(const bench_request_t *request, bench_report_t *report)
 
 /* ---- Self-tests, return the source line of the failure or 0 ---- */
 
+/* Transmits a sequence of 1200 characters to the own receiver and compares it. */
+static uint32_t loopback_transfer(const pl_serial_config_t *config)
+{
+    enum { TOTAL = 1200 };
+    const bool     wide = config->data_bits == 9u;
+    const uint32_t period = bench_period(config->data_bits);
+    uint32_t       sent = 0u;
+    uint32_t       received = 0u;
+
+    EXPECT(port_run_loopback(config) == PL_SERIAL_OK);
+    const uint32_t start = HAL_GetTick();
+
+    while (received < TOTAL) {
+        uint16_t       word = (uint16_t)(sent % period);
+        const uint8_t  byte = (uint8_t)word;
+        const uint32_t queued = sent - received;
+
+        /* Limited to the capacity of the receive ring. */
+        if (sent < TOTAL && queued < BENCH_RX_RING / 2u - CHUNK) {
+            sent += (uint32_t)pl_serial_write(&port, wide ? (const void *)&word : &byte, 1u);
+        }
+        word = 0u;
+        if (pl_serial_read(&port, &word, 1u) == 1u) {
+            EXPECT(word == received % period);
+            ++received;
+        }
+        EXPECT(HAL_GetTick() - start < 1000u);
+    }
+    EXPECT(wait_tx_idle(10u));
+    EXPECT(no_errors());
+    EXPECT(pl_serial_fault(&port) == PL_SERIAL_OK);
+    return 0u;
+}
+
 static uint32_t test_config(bench_report_t *report)
 {
     static const pl_serial_config_t rejected[] = {
@@ -447,7 +485,7 @@ static uint32_t test_config(bench_report_t *report)
         {.baud = 115200u, .data_bits = 8u, .flow_tx = PL_SERIAL_FLOW_RTS_CTS},
         {.baud = 115200u, .data_bits = 8u, .flow_tx = PL_SERIAL_FLOW_DTR_DSR},
         {.baud = 115200u, .data_bits = 8u, .flow_tx = PL_SERIAL_FLOW_XON_XOFF},
-        {.baud = 115200u, .data_bits = 8u, .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
+        {.baud = 115200u, .data_bits = 8u, .flow_rx = PL_SERIAL_FLOW_DTR_DSR},
         {.baud = 115200u, .data_bits = 8u, .flow_rx = PL_SERIAL_FLOW_XON_XOFF},
         {.baud = 2800000u, .data_bits = 8u}, /* PCLK1 / 15, maximum is PCLK1 / 16 */
         {.baud = 2400000u, .data_bits = 8u}, /* nearest divider: 2.8% deviation */
@@ -475,6 +513,13 @@ static uint32_t test_config(bench_report_t *report)
     EXPECT((huart3.Instance->CR3 & (USART_CR3_CTSE | USART_CR3_RTSE)) == 0u);
     huart3.Init.HwFlowCtl = UART_HWCONTROL_NONE;
 
+    /* RTS flow control does not use the RTS output of the UART. */
+    const pl_serial_config_t rts = {
+        .baud = 115200u, .data_bits = 8u, .flow_rx = PL_SERIAL_FLOW_RTS_CTS};
+
+    EXPECT(pl_serial_configure(&port, &rts) == PL_SERIAL_OK);
+    EXPECT((huart3.Instance->CR3 & (USART_CR3_CTSE | USART_CR3_RTSE)) == 0u);
+
     /* Without modem lines and driver enable. */
     const pl_serial_stm32_hw_t minimal = {
         .huart = &huart3, .rx_buffer = rx_buffer, .rx_buffer_size = sizeof rx_buffer};
@@ -482,6 +527,9 @@ static uint32_t test_config(bench_report_t *report)
     EXPECT(pl_serial_stm32_init(&backend, &minimal) == PL_SERIAL_OK);
     EXPECT(pl_serial_caps(&port) == (PL_SERIAL_CAP_ERRORS | PL_SERIAL_CAP_RX_IDLE));
     EXPECT(pl_serial_lines_available(&port) == 0u);
+    EXPECT(pl_serial_configure(&port, &rts) == PL_SERIAL_ERR_UNSUPPORTED);
+    EXPECT(loopback_transfer(&control) == 0u);
+    port_stop();
     EXPECT(port_init_default() == PL_SERIAL_OK);
     EXPECT(pl_serial_configure(&port, &control) == PL_SERIAL_OK);
 
@@ -524,40 +572,6 @@ static uint32_t test_quiet(bench_report_t *report)
         port_stop();
         wait_us(1000u);
     }
-    return 0u;
-}
-
-/* Transmits a sequence of 1200 characters to the own receiver and compares it. */
-static uint32_t loopback_transfer(const pl_serial_config_t *config)
-{
-    enum { TOTAL = 1200 };
-    const bool     wide = config->data_bits == 9u;
-    const uint32_t period = bench_period(config->data_bits);
-    uint32_t       sent = 0u;
-    uint32_t       received = 0u;
-
-    EXPECT(port_run_loopback(config) == PL_SERIAL_OK);
-    const uint32_t start = HAL_GetTick();
-
-    while (received < TOTAL) {
-        uint16_t       word = (uint16_t)(sent % period);
-        const uint8_t  byte = (uint8_t)word;
-        const uint32_t queued = sent - received;
-
-        /* Limited to the capacity of the receive ring. */
-        if (sent < TOTAL && queued < BENCH_RX_RING / 2u - CHUNK) {
-            sent += (uint32_t)pl_serial_write(&port, wide ? (const void *)&word : &byte, 1u);
-        }
-        word = 0u;
-        if (pl_serial_read(&port, &word, 1u) == 1u) {
-            EXPECT(word == received % period);
-            ++received;
-        }
-        EXPECT(HAL_GetTick() - start < 1000u);
-    }
-    EXPECT(wait_tx_idle(10u));
-    EXPECT(no_errors());
-    EXPECT(pl_serial_fault(&port) == PL_SERIAL_OK);
     return 0u;
 }
 
@@ -1070,6 +1084,272 @@ static uint32_t test_lines(bench_report_t *report)
     return 0u;
 }
 
+static bool rts_asserted(void)
+{
+    wait_us(1u); /* output and input stage of the pin */
+    return HAL_GPIO_ReadPin(SERIAL_RTS_GPIO_Port, SERIAL_RTS_Pin) == GPIO_PIN_RESET;
+}
+
+/* Frame format of the flow control tests with the capacities in characters. */
+typedef struct {
+    pl_serial_config_t config;
+    uint32_t           dma_length;
+    uint32_t           ring_length;
+    uint32_t           period; /* test sequence */
+} flow_format_t;
+
+/*
+ * The peer is simulated by the application, which writes to the data register instead of the
+ * transmit ring. It is therefore not paused by late interrupts.
+ */
+static bool peer_ready(void)
+{
+    return READ_BIT(huart3.Instance->SR, USART_SR_TXE) != 0u;
+}
+
+static void peer_send(uint32_t c)
+{
+    while (!peer_ready()) {
+    }
+    huart3.Instance->DR = c;
+}
+
+/* Reads up to count characters and compares them with the test sequence. */
+static bool flow_read(const flow_format_t *format, uint32_t *received, size_t count)
+{
+    for (size_t i = 0u; i < count; ++i) {
+        uint16_t c = 0u; /* little-endian, also valid for 8-bit characters */
+
+        if (pl_serial_read(&port, &c, 1u) == 0u) {
+            break;
+        }
+        if (c != *received % format->period) {
+            return false;
+        }
+        ++*received;
+    }
+    return true;
+}
+
+/* RTS is compared with the free space of the ring at every character. */
+static uint32_t flow_levels(const flow_format_t *format)
+{
+    const uint32_t release = format->ring_length - 3u * format->dma_length / 2u;
+    const uint32_t resume = format->ring_length - 2u * format->dma_length;
+    uint32_t       received = 0u;
+
+    EXPECT(port_run_loopback(&format->config) == PL_SERIAL_OK);
+    EXPECT(rts_asserted());
+    for (uint32_t count = 1u; count <= release + 1u; ++count) {
+        peer_send((count - 1u) % format->period);
+        EXPECT(wait_rx(count, 10u));
+        EXPECT(rts_asserted() == (count <= release));
+    }
+    for (uint32_t count = release; count > resume - 2u; --count) {
+        EXPECT(flow_read(format, &received, 1u));
+        EXPECT(rts_asserted() == (count <= resume));
+    }
+    /* The discard resumes the peer as well. */
+    for (uint32_t count = resume - 1u; count <= release + 1u; ++count) {
+        peer_send(0u);
+        EXPECT(wait_rx(count, 10u));
+    }
+    EXPECT(!rts_asserted());
+    pl_serial_rx_discard(&port);
+    EXPECT(rts_asserted());
+    EXPECT(no_errors());
+    return 0u;
+}
+
+/*
+ * Worst case: RTS is still asserted by a copy with 1.5 DMA buffers free. The next interrupt is
+ * served immediately before the DMA buffer would be overwritten, and the peer transmits half a DMA
+ * buffer after RTS has been released.
+ *
+ * A gap in the transmission would cause a copy at the idle line. The transmitter holds two
+ * characters, 174 us at 115200 baud. The interrupt handlers take up to 117 us without optimization.
+ */
+static uint32_t flow_worst_case(const flow_format_t *format)
+{
+    enum { MARGIN = 4 }; /* characters to the end of the DMA buffer */
+    const uint32_t     copied = format->ring_length - 3u * format->dma_length / 2u;
+    uint32_t           after_release = 0u;
+    uint32_t           sent = 0u;
+    uint32_t           received = 0u;
+    pl_serial_config_t config = format->config;
+
+    config.baud = 115200u;
+    EXPECT(port_run_loopback(&config) == PL_SERIAL_OK);
+    while (after_release < format->dma_length / 2u) {
+        /* Two characters are in the transmitter, so this follows the copy by one character. */
+        if (sent == copied + 3u) {
+            EXPECT(rts_asserted());
+            HAL_NVIC_DisableIRQ(DMA1_Stream1_IRQn);
+            HAL_NVIC_DisableIRQ(USART3_IRQn);
+        }
+        if (sent == copied + format->dma_length - MARGIN) {
+            HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
+            HAL_NVIC_EnableIRQ(USART3_IRQn);
+        }
+        after_release += rts_asserted() ? 0u : 1u;
+        peer_send(sent % format->period);
+        ++sent;
+    }
+    wait_us(500u);                                     /* two characters and the idle line */
+    EXPECT(sent >= format->ring_length - 2u * MARGIN); /* the condition has occurred */
+    EXPECT(pl_serial_rx_count(&port) == sent);
+    EXPECT(flow_read(format, &received, sent));
+    EXPECT(received == sent);
+    EXPECT(no_errors());
+    EXPECT(rts_asserted());
+    return 0u;
+}
+
+/* The application reads at one third of the line rate. */
+static uint32_t flow_slow_reader(const flow_format_t *format)
+{
+    enum { TOTAL = 5000, BLOCK = 32, REACTION = 32 };
+    const uint32_t interval =
+        bits_to_cycles(3u * BLOCK * (FRAME_BITS_8N1 + 1u), format->config.baud);
+    uint32_t sent = 0u;
+    uint32_t received = 0u;
+    uint32_t after_release = 0u;
+    uint32_t pauses = 0u;
+
+    EXPECT(port_run_loopback(&format->config) == PL_SERIAL_OK);
+    const uint32_t start = HAL_GetTick();
+    uint32_t       last_read = cycles();
+
+    while (received < TOTAL) {
+        if (rts_asserted()) {
+            after_release = 0u;
+        }
+        if (sent < TOTAL && after_release < REACTION && peer_ready()) {
+            if (!rts_asserted()) {
+                pauses += after_release == 0u ? 1u : 0u;
+                ++after_release;
+            }
+            peer_send(sent % format->period);
+            ++sent;
+        }
+        if (cycles() - last_read >= interval) {
+            last_read += interval;
+            EXPECT(flow_read(format, &received, BLOCK));
+        }
+        EXPECT(HAL_GetTick() - start < 1000u);
+    }
+    EXPECT(pauses > 3u);
+    EXPECT(no_errors());
+    return 0u;
+}
+
+/* RTS follows the state of the port. */
+static uint32_t flow_states(const pl_serial_config_t *config)
+{
+    uint32_t received = 0u;
+    uint8_t  c = 0u;
+
+    port_stop();
+    EXPECT(rts_asserted()); /* controlled by the application */
+    EXPECT(pl_serial_configure(&port, config) == PL_SERIAL_OK);
+    EXPECT(!rts_asserted());
+    EXPECT(pl_serial_lines_set(&port, PL_SERIAL_LINE_RTS, PL_SERIAL_LINE_RTS) ==
+           PL_SERIAL_ERR_BUSY);
+    EXPECT(pl_serial_start(&port) == PL_SERIAL_OK);
+    EXPECT(rts_asserted());
+    EXPECT(pl_serial_lines_get(&port, &received) == PL_SERIAL_OK);
+    EXPECT(received == PL_SERIAL_LINE_OUTPUTS);
+    pl_serial_stop(&port);
+    EXPECT(!rts_asserted());
+
+    /* After a fault, reading does not resume the peer. */
+    EXPECT(port_run_loopback(config) == PL_SERIAL_OK);
+    peer_send(1u);
+    EXPECT(wait_rx(1u, 10u));
+    huart3.gState = HAL_UART_STATE_BUSY;
+    EXPECT(pl_serial_write_all(&port, "X", 1u));
+    huart3.gState = HAL_UART_STATE_READY;
+    EXPECT(pl_serial_fault(&port) == PL_SERIAL_ERR_IO);
+    EXPECT(!rts_asserted());
+    EXPECT(pl_serial_read(&port, &c, 1u) == 1u);
+    EXPECT(!rts_asserted());
+    pl_serial_stop(&port);
+    EXPECT(pl_serial_start(&port) == PL_SERIAL_OK);
+    EXPECT(rts_asserted());
+
+    /* RTS is returned to the application. */
+    EXPECT(port_run(&control) == PL_SERIAL_OK);
+    EXPECT(rts_asserted());
+    pl_serial_stop(&port);
+    EXPECT(rts_asserted());
+    return 0u;
+}
+
+/* The receive ring must hold two DMA buffers. */
+static uint32_t flow_ring_size(const flow_format_t *format)
+{
+    const size_t        char_size = sizeof rx_ring / format->ring_length;
+    const size_t        required = 2u * format->dma_length * char_size;
+    pl_serial_buffers_t buffers = {
+        .rx = rx_ring, .rx_size = required, .tx = tx_ring, .tx_size = sizeof tx_ring};
+    pl_serial_config_t config = format->config;
+
+    port_stop();
+    EXPECT(port_init_default() == PL_SERIAL_OK);
+    pl_serial_init(&port, &pl_serial_stm32, &backend, &buffers);
+    EXPECT(pl_serial_configure(&port, &config) == PL_SERIAL_OK);
+    EXPECT(pl_serial_start(&port) == PL_SERIAL_OK);
+    EXPECT(rts_asserted());
+    pl_serial_stop(&port);
+
+    buffers.rx_size = required / 2u;
+    pl_serial_init(&port, &pl_serial_stm32, &backend, &buffers);
+    EXPECT(pl_serial_configure(&port, &config) == PL_SERIAL_OK);
+    EXPECT(pl_serial_start(&port) == PL_SERIAL_ERR_UNSUPPORTED);
+    EXPECT(!pl_serial_running(&port));
+    EXPECT(!rts_asserted());
+    config.flow_rx = PL_SERIAL_FLOW_NONE;
+    EXPECT(pl_serial_configure(&port, &config) == PL_SERIAL_OK);
+    EXPECT(pl_serial_start(&port) == PL_SERIAL_OK);
+    pl_serial_stop(&port);
+    EXPECT(port_init_default() == PL_SERIAL_OK);
+    return 0u;
+}
+
+static uint32_t test_flow(bench_report_t *report)
+{
+    static const flow_format_t formats[] = {
+        {{.baud = 921600u, .data_bits = 8u, .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
+         BENCH_RX_BUFFER,
+         BENCH_RX_RING,
+         251u},
+        {{.baud = 921600u,
+          .data_bits = 8u,
+          .parity = PL_SERIAL_PARITY_EVEN,
+          .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
+         BENCH_RX_BUFFER / 2u,
+         BENCH_RX_RING,
+         251u},
+        {{.baud = 921600u, .data_bits = 9u, .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
+         BENCH_RX_BUFFER / 2u,
+         BENCH_RX_RING / 2u,
+         509u},
+    };
+    static uint32_t (*const tests[])(const flow_format_t *format) = {
+        flow_levels, flow_worst_case, flow_slow_reader, flow_ring_size};
+    uint32_t line = 0u;
+    (void)report;
+
+    for (size_t f = 0u; f < sizeof formats / sizeof formats[0] && line == 0u; ++f) {
+        for (size_t t = 0u; t < sizeof tests / sizeof tests[0] && line == 0u; ++t) {
+            line = tests[t](&formats[f]);
+        }
+    }
+    HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
+    HAL_NVIC_EnableIRQ(USART3_IRQn);
+    return line != 0u ? line : flow_states(&formats[0].config);
+}
+
 static bool driver_enabled(void)
 {
     return HAL_GPIO_ReadPin(SERIAL_DE_GPIO_Port, SERIAL_DE_Pin) == GPIO_PIN_SET;
@@ -1304,8 +1584,8 @@ void bench_target_run(void)
         [BENCH_TEST_POLL] = test_poll,         [BENCH_TEST_PREEMPT] = test_preemption,
         [BENCH_TEST_FLAGS] = test_flags,       [BENCH_TEST_DISCARD] = test_discard,
         [BENCH_TEST_RESTART] = test_restart,   [BENCH_TEST_TX_IDLE] = test_tx_idle,
-        [BENCH_TEST_LINES] = test_lines,       [BENCH_TEST_RS485] = test_rs485,
-        [BENCH_TEST_FAULT] = test_fault,
+        [BENCH_TEST_LINES] = test_lines,       [BENCH_TEST_FLOW] = test_flow,
+        [BENCH_TEST_RS485] = test_rs485,       [BENCH_TEST_FAULT] = test_fault,
     };
     static bench_request_t request;
     static bench_report_t  report;
