@@ -1,0 +1,6 @@
+[submodule "external/embedded-tools"]
+	path = external/embedded-tools
+	url = ../embedded-tools
+[submodule "external/pl"]
+	path = external/pl
+	url = ../pl

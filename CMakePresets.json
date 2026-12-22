@@ -1,0 +1,178 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": { "CMAKE_EXPORT_COMPILE_COMMANDS": "ON" }
+    },
+    {
+      "name": "host",
+      "displayName": "Host, GCC, AddressSanitizer + UBSan, tests",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PL_SERIAL_SANITIZERS": "address,undefined"
+      }
+    },
+    {
+      "name": "host-clang",
+      "displayName": "Host, Clang, AddressSanitizer + UBSan, tests",
+      "inherits": "host",
+      "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
+    },
+    {
+      "name": "host-tsan",
+      "displayName": "Host, GCC, ThreadSanitizer, tests",
+      "inherits": "host",
+      "cacheVariables": { "PL_SERIAL_SANITIZERS": "thread" }
+    },
+    {
+      "name": "cortex-m4",
+      "displayName": "STM32F4 (Cortex-M4F), arm-none-eabi-gcc, build only",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/external/embedded-tools/cmake/toolchains/arm-none-eabi-cortex-m4.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "MinSizeRel" }
+    },
+    {
+      "name": "avr",
+      "displayName": "ATmega128A, avr-gcc, build only",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/external/embedded-tools/cmake/toolchains/avr-atmega128a.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "MinSizeRel" }
+    },
+    {
+      "name": "stm32f407",
+      "displayName": "STM32F407 board through the debug probe, tests run with probe-rs",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/external/embedded-tools/cmake/targets/stm32f407.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PL_SERIAL_BUILD_TESTS": "ON" }
+    },
+    {
+      "name": "avr-sim",
+      "displayName": "AVR in simavr (ATmega1284P), tests run in simulation",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/external/embedded-tools/cmake/targets/avr-sim.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PL_SERIAL_BUILD_TESTS": "ON" }
+    },
+    {
+      "name": "tidy",
+      "displayName": "Host, Clang, clang-tidy on every file",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_CLANG_TIDY": "clang-tidy"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "host", "configurePreset": "host" },
+    { "name": "host-clang", "configurePreset": "host-clang" },
+    { "name": "host-tsan", "configurePreset": "host-tsan" },
+    { "name": "cortex-m4", "configurePreset": "cortex-m4" },
+    { "name": "avr", "configurePreset": "avr" },
+    { "name": "stm32f407", "configurePreset": "stm32f407" },
+    { "name": "avr-sim", "configurePreset": "avr-sim" },
+    { "name": "tidy", "configurePreset": "tidy" }
+  ],
+  "testPresets": [
+    {
+      "name": "host",
+      "configurePreset": "host",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    {
+      "name": "host-clang",
+      "inherits": "host",
+      "configurePreset": "host-clang"
+    },
+    {
+      "name": "host-tsan",
+      "inherits": "host",
+      "configurePreset": "host-tsan"
+    },
+    {
+      "name": "stm32f407",
+      "configurePreset": "stm32f407",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "jobs": 1, "timeout": 300 }
+    },
+    {
+      "name": "avr-sim",
+      "configurePreset": "avr-sim",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "timeout": 120 }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "host",
+      "steps": [
+        { "type": "configure", "name": "host" },
+        { "type": "build", "name": "host" },
+        { "type": "test", "name": "host" }
+      ]
+    },
+    {
+      "name": "host-clang",
+      "steps": [
+        { "type": "configure", "name": "host-clang" },
+        { "type": "build", "name": "host-clang" },
+        { "type": "test", "name": "host-clang" }
+      ]
+    },
+    {
+      "name": "host-tsan",
+      "steps": [
+        { "type": "configure", "name": "host-tsan" },
+        { "type": "build", "name": "host-tsan" },
+        { "type": "test", "name": "host-tsan" }
+      ]
+    },
+    {
+      "name": "cortex-m4",
+      "steps": [
+        { "type": "configure", "name": "cortex-m4" },
+        { "type": "build", "name": "cortex-m4" }
+      ]
+    },
+    {
+      "name": "avr",
+      "steps": [
+        { "type": "configure", "name": "avr" },
+        { "type": "build", "name": "avr" }
+      ]
+    },
+    {
+      "name": "stm32f407",
+      "steps": [
+        { "type": "configure", "name": "stm32f407" },
+        { "type": "build", "name": "stm32f407" },
+        { "type": "test", "name": "stm32f407" }
+      ]
+    },
+    {
+      "name": "avr-sim",
+      "steps": [
+        { "type": "configure", "name": "avr-sim" },
+        { "type": "build", "name": "avr-sim" },
+        { "type": "test", "name": "avr-sim" }
+      ]
+    },
+    {
+      "name": "tidy",
+      "steps": [
+        { "type": "configure", "name": "tidy" },
+        { "type": "build", "name": "tidy" }
+      ]
+    }
+  ]
+}
