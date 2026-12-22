@@ -58,6 +58,14 @@ static void fake_rx_poll(void *ctx)
     fake->held_bytes = 0u;
 }
 
+static void fake_rx_consumed(void *ctx)
+{
+    fake_backend_t *fake = ctx;
+
+    ++fake->rx_consumed;
+    fake->rx_left = pl_ringbuf_count(&fake->port->rx);
+}
+
 static uint32_t fake_lines_available(void *ctx)
 {
     const fake_backend_t *fake = ctx;
@@ -128,6 +136,7 @@ const pl_serial_backend_t fake_backend = {
     .tx_kick = fake_tx_kick,
     .tx_idle = fake_tx_idle,
     .rx_poll = fake_rx_poll,
+    .rx_consumed = fake_rx_consumed,
     .lines_available = fake_lines_available,
     .lines_get = fake_lines_get,
     .lines_set = fake_lines_set,

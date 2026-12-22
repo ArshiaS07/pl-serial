@@ -299,17 +299,50 @@ static void test_rx_poll(void)
     PL_CHECK_EQ(pl_serial_read(&f.port, out, sizeof out), 0);
 }
 
-static void test_rx_poll_null(void)
+/* The backend is informed after characters have been removed from the ring of a running port. */
+static void test_rx_consumed(void)
 {
-    pl_serial_backend_t no_poll = fake_backend;
+    static const uint8_t received[] = {1, 2, 3, 4, 5};
+    uint8_t              out[8] = {0};
+    fixture_t            f;
+    set_up_running(&f, 8u);
+
+    PL_CHECK_EQ(pl_serial_read(&f.port, out, sizeof out), 0);
+    PL_CHECK_EQ(f.fake.rx_consumed, 0);
+    PL_CHECK(pl_ringbuf_write_all(&f.port.rx, received, sizeof received));
+    PL_CHECK_EQ(pl_serial_rx_count(&f.port), 5);
+    PL_CHECK_EQ(f.fake.rx_consumed, 0);
+    PL_CHECK_EQ(pl_serial_read(&f.port, out, 2u), 2);
+    PL_CHECK_EQ(f.fake.rx_consumed, 1);
+    PL_CHECK_EQ(f.fake.rx_left, 3);
+    pl_serial_rx_discard(&f.port);
+    PL_CHECK_EQ(f.fake.rx_consumed, 2);
+    PL_CHECK_EQ(f.fake.rx_left, 0);
+
+    PL_CHECK(pl_ringbuf_write_all(&f.port.rx, received, sizeof received));
+    pl_serial_stop(&f.port);
+    PL_CHECK_EQ(pl_serial_read(&f.port, out, 2u), 2);
+    pl_serial_rx_discard(&f.port);
+    PL_CHECK_EQ(f.fake.rx_consumed, 2);
+}
+
+/* Functions that are not applicable to a backend. */
+static void test_rx_functions_null(void)
+{
+    pl_serial_backend_t minimal = fake_backend;
+    uint8_t             byte = 0u;
     fixture_t           f;
     set_up(&f);
 
-    no_poll.rx_poll = NULL;
-    no_poll.rx_discard = NULL;
-    f.port.backend = &no_poll;
+    minimal.rx_poll = NULL;
+    minimal.rx_consumed = NULL;
+    minimal.rx_discard = NULL;
+    f.port.backend = &minimal;
     PL_CHECK_EQ(pl_serial_start(&f.port), PL_SERIAL_OK);
     PL_CHECK_EQ(pl_serial_rx_count(&f.port), 0);
+    PL_CHECK(pl_ringbuf_put(&f.port.rx, 7u));
+    PL_CHECK_EQ(pl_serial_read(&f.port, &byte, 1u), 1);
+    PL_CHECK_EQ(byte, 7);
     pl_serial_rx_discard(&f.port);
 }
 
@@ -793,7 +826,8 @@ int main(void)
     test_write_all();
     test_read();
     test_rx_poll();
-    test_rx_poll_null();
+    test_rx_consumed();
+    test_rx_functions_null();
     test_9_bit_characters();
     test_tx_idle();
     test_caps();

@@ -256,12 +256,25 @@ static void rx_poll(pl_serial_port_t *port)
     }
 }
 
+/** Reports to the backend that characters were removed from the receive ring. */
+static void rx_consumed(pl_serial_port_t *port)
+{
+    if (port->running && port->backend->rx_consumed != NULL) {
+        port->backend->rx_consumed(port->backend_ctx);
+    }
+}
+
 size_t pl_serial_read(pl_serial_port_t *port, void *dst, size_t count)
 {
     assert(port != NULL);
 
     rx_poll(port);
-    return to_chars(port, pl_ringbuf_read(&port->rx, dst, to_bytes(port, count)));
+    const size_t n = pl_ringbuf_read(&port->rx, dst, to_bytes(port, count));
+
+    if (n != 0u) {
+        rx_consumed(port);
+    }
+    return to_chars(port, n);
 }
 
 size_t pl_serial_rx_count(pl_serial_port_t *port)
@@ -304,6 +317,7 @@ void pl_serial_rx_discard(pl_serial_port_t *port)
     }
     rx_poll(port);
     drop(&port->rx);
+    rx_consumed(port);
 }
 
 void pl_serial_tx_discard(pl_serial_port_t *port)

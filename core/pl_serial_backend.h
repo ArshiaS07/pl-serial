@@ -46,6 +46,12 @@ struct pl_serial_backend {
     void (*rx_poll)(void *ctx);
 
     /**
+     * Called after the application has removed characters from port->rx, for example to resume a
+     * peer paused by flow control. Must be safe against the backend context. NULL if not applicable.
+     */
+    void (*rx_consumed)(void *ctx);
+
+    /**
      * Clears port->tx with pl_serial_backend_tx_drop() and aborts the active transfer if possible.
      * Must be safe against the backend context. PL_SERIAL_EVENT_TX_IDLE is reported once the
      * transmitter is idle.

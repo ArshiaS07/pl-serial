@@ -39,6 +39,8 @@ typedef struct {
     unsigned           break_calls;
     bool               break_active;
     unsigned           rx_discards;
+    unsigned           rx_consumed; /* calls of rx_consumed() */
+    size_t             rx_left;     /* bytes in the receive ring at the last call */
     unsigned           tx_discards;
 } fake_backend_t;
 
