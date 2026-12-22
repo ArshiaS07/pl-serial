@@ -101,3 +101,7 @@ Formatting and file checks are configured for
 ## License
 
 MIT, see `LICENSE`.
+
+`tests/targets/evk407i/Drivers` contains the STM32F4 HAL driver (BSD-3-Clause)
+and CMSIS (Apache-2.0) by STMicroelectronics and Arm. Their license files are
+included in the respective directories.

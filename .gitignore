@@ -1,5 +1,6 @@
 # Build output, one folder per preset
 /build/
+/tests/targets/*/build/
 
 # clangd's index
 /.cache/
