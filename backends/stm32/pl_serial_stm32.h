@@ -16,8 +16,8 @@
  * Usage: pass the resources to pl_serial_stm32_init(), then pass &pl_serial_stm32 and the context
  * to pl_serial_init(). Two calls are added to the generated project:
  *
- *   pl_serial_stm32_irq_handler()   in the interrupt handler of the UART
- *   pl_serial_stm32_exti_callback()          in HAL_GPIO_EXTI_Callback(), if modem inputs are connected
+ *   pl_serial_stm32_irq_handler()     in the interrupt handler of the UART
+ *   pl_serial_stm32_exti_callback()   in HAL_GPIO_EXTI_Callback(), if modem inputs are connected
  *
  * Supported configurations:
  *
