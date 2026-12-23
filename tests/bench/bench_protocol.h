@@ -29,7 +29,8 @@ enum {
     BENCH_START_MS = 2000, /* end of a run without any reception */
     BENCH_RX_RING = 1024,  /* receive ring of the target */
     BENCH_RX_BUFFER = 256, /* DMA buffer of the target */
-    BENCH_VERSION = 4,     /* incremented with every change of the protocol */
+    BENCH_RESTARTS = 400,  /* restarts in a run with BENCH_RESTART */
+    BENCH_VERSION = 5,     /* incremented with every change of the protocol */
 };
 
 #define BENCH_MAGIC 0x48434E42u /* "BNCH" */
@@ -52,12 +53,15 @@ typedef enum {
     BENCH_TEST_RS485,    /* driver enable and receiver control */
     BENCH_TEST_FAULT,    /* fault detection and recovery */
     BENCH_TEST_DELAY,    /* transmission ends before pl_serial_write() returns */
+    BENCH_TEST_CALLBACK, /* reading in the callback */
 } bench_command_t;
 
 /* Flags of BENCH_RUN. */
-#define BENCH_ECHO (1u << 0) /* transmit received characters */
-#define BENCH_BIT8 (1u << 1) /* bit 8 of all received characters is 1 */
-#define BENCH_TIME (1u << 2) /* measure the delay of PL_SERIAL_EVENT_RX_IDLE */
+#define BENCH_ECHO     (1u << 0) /* transmit received characters */
+#define BENCH_BIT8     (1u << 1) /* bit 8 of all received characters is 1 */
+#define BENCH_TIME     (1u << 2) /* measure the delay of PL_SERIAL_EVENT_RX_IDLE */
+#define BENCH_CALLBACK (1u << 3) /* read in the callback, excludes the flags above */
+#define BENCH_RESTART  (1u << 4) /* with BENCH_CALLBACK: stop and start during the reception */
 
 typedef struct {
     uint32_t magic;
@@ -81,6 +85,8 @@ typedef struct {
     uint32_t fault;                    /* port fault */
     uint32_t received;                 /* characters */
     uint32_t mismatches;               /* characters out of sequence */
+    uint32_t restarts;                 /* BENCH_RESTART: number of restarts */
+    uint32_t missed;                   /* BENCH_RESTART: characters missing after the restarts */
     uint32_t counts[PL_SERIAL_COUNTS]; /* error counters */
     uint32_t idle_events;              /* PL_SERIAL_EVENT_RX_IDLE */
     uint32_t error_events;             /* PL_SERIAL_EVENT_ERROR */

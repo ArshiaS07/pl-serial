@@ -362,6 +362,34 @@ static void test_latency(uint32_t mask_us, bool loss_expected)
            details);
 }
 
+/*
+ * The callback of the target reads. Every character is received or was transmitted between a stop
+ * and a start of the port of the target.
+ */
+static void test_callback(const char *name, bool restart, uint32_t mask_us)
+{
+    run_t run = run_8n1(name, 921600u, BENCH_CALLBACK | (restart ? BENCH_RESTART : 0u));
+    enum { COUNT = 100000 };
+    const uint32_t restarts = restart ? (uint32_t)BENCH_RESTARTS : 0u;
+    char           details[200];
+
+    run.target.mask_us = mask_us;
+    sequence(8u, tx_block, COUNT);
+    run_begin(&run);
+    (void)transfer(tx_block, COUNT, rx_block, sizeof rx_block);
+    const bench_report_t r = run_end(&run);
+
+    (void)snprintf(details, sizeof details,
+                   "received %u  restarts %u  missed %u  mismatches %u  errors %u  handler %.1f us",
+                   r.received, r.restarts, r.missed, r.mismatches, errors_total(&r),
+                   r.handler_max * 1e6 / r.clock_hz);
+    result(name,
+           r.received + r.missed == COUNT && r.restarts == restarts &&
+               (restarts != 0u || r.missed == 0u) && r.mismatches == 0u && errors_total(&r) == 0u &&
+               r.fault == 0u,
+           details);
+}
+
 /* The target does not read for some time: the receive ring fills, the excess is counted. */
 static void test_full_ring(void)
 {
@@ -717,6 +745,7 @@ int main(int argc, char **argv)
     self_test("target: RS-485", BENCH_TEST_RS485);
     self_test("target: faults", BENCH_TEST_FAULT);
     self_test("target: delayed write", BENCH_TEST_DELAY);
+    self_test("target: reading in the callback", BENCH_TEST_CALLBACK);
 
     static const struct {
         const char *name;
@@ -738,6 +767,9 @@ int main(int argc, char **argv)
     test_load();
     test_latency(1000u, false);
     test_latency(4000u, true);
+    test_callback("callback reads", false, 0u);
+    test_callback("callback reads, interrupts off", false, 1000u);
+    test_callback("callback reads, restarts", true, 0u);
     test_full_ring();
     test_host_not_reading(run_8n1("host not reading, 4000", 115200u, BENCH_ECHO), 4000);
     test_host_not_reading(run_8n1("host not reading, 20000", 115200u, BENCH_ECHO), 20000);

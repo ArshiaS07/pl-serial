@@ -300,6 +300,18 @@ static uint32_t count_of(pl_serial_count_t kind)
     return stats.count[kind];
 }
 
+/* Adds the error counters and the fault of the port to a report. */
+static void errors_report(bench_report_t *report)
+{
+    pl_serial_stats_t stats;
+
+    pl_serial_stats(&port, &stats);
+    for (size_t i = 0; i < PL_SERIAL_COUNTS; ++i) {
+        report->counts[i] += stats.count[i];
+    }
+    report->fault |= pl_serial_fault(&port) != PL_SERIAL_OK ? 1u : 0u;
+}
+
 /* ---- Data transfer controlled by the host ---- */
 
 typedef struct {
@@ -386,17 +398,22 @@ static void measure_idle_event(statistics_t *delay)
     statistics_add(delay, event_time(PL_SERIAL_EVENT_RX_IDLE) - last_char);
 }
 
-static void run_transfer(const bench_request_t *request, bench_report_t *report)
+static pl_serial_config_t requested_config(const bench_request_t *request)
 {
-    const pl_serial_config_t config = {
+    return (pl_serial_config_t){
         .baud = request->baud,
         .data_bits = (uint8_t)request->data_bits,
         .parity = (pl_serial_parity_t)request->parity,
         .stop_bits = (pl_serial_stop_bits_t)request->stop_bits,
     };
-    sequence_t   sequence = {0};
-    statistics_t idle_delay = {0};
-    bool         paused = request->pause_ms != 0u;
+}
+
+static void run_transfer(const bench_request_t *request, bench_report_t *report)
+{
+    const pl_serial_config_t config = requested_config(request);
+    sequence_t               sequence = {0};
+    statistics_t             idle_delay = {0};
+    bool                     paused = request->pause_ms != 0u;
 
     const pl_serial_status_t status = port_run(&config);
 
@@ -427,17 +444,11 @@ static void run_transfer(const bench_request_t *request, bench_report_t *report)
             first_read = first_read == 0u ? last_read : first_read;
         }
     }
-    pl_serial_stats_t stats;
-
-    pl_serial_stats(&port, &stats);
-    for (size_t i = 0; i < PL_SERIAL_COUNTS; ++i) {
-        report->counts[i] = stats.count[i];
-    }
+    errors_report(report);
     report->received = sequence.received;
     report->mismatches = sequence.mismatches;
     report->idle_events = event_count(PL_SERIAL_EVENT_RX_IDLE);
     report->error_events = event_count(PL_SERIAL_EVENT_ERROR);
-    report->fault = pl_serial_fault(&port) != PL_SERIAL_OK;
     statistics_report(&idle_delay, report);
     report->handler_max = atomic_load(&handler_time.longest);
     if (last_read != first_read) {
@@ -445,6 +456,131 @@ static void run_transfer(const bench_request_t *request, bench_report_t *report)
         report->handler_permille = (uint32_t)((uint64_t)atomic_load(&handler_time.total) * 1000u /
                                               (last_read - first_read));
     }
+}
+
+/* ---- Reading in the callback ---- */
+
+/*
+ * Accessed by the callback while the port is running and by the application while it is stopped. The
+ * atomic members are accessed by both at any time.
+ */
+typedef struct {
+    const bench_request_t *request; /* data_bits and flags of the test sequence */
+    sequence_t             sequence;
+    bool                   restarted; /* the next character may be out of sequence */
+    uint32_t               missed;    /* characters missing after restarts */
+    atomic_uint            received;
+    atomic_bool            hold; /* the callback does not read */
+} reader_t;
+
+static reader_t reader;
+
+/*
+ * Reads and compares the characters available at the time of the call. Characters that arrive during
+ * the call are reported by a further event.
+ */
+static void reader_read(reader_t *r)
+{
+    uint16_t       chunk[CHUNK];
+    const uint32_t period = bench_period(8u);
+    size_t         available = pl_serial_rx_count(&port);
+
+    while (available != 0u) {
+        const size_t count = pl_serial_read(&port, chunk, available < CHUNK ? available : CHUNK);
+
+        if (r->restarted) {
+            const uint32_t first = ((const uint8_t *)chunk)[0]; /* low byte of a wide character */
+
+            r->missed += (first % period + period - r->sequence.expected) % period;
+            r->sequence.expected = first % period;
+            r->restarted = false;
+        }
+        sequence_check(&r->sequence, chunk, count, r->request);
+        available -= count;
+    }
+    atomic_store(&r->received, r->sequence.received);
+}
+
+static void read_in_callback(void *ctx, uint32_t bits)
+{
+    reader_t *r = ctx;
+
+    (void)bits;
+    if (!atomic_load(&r->hold)) {
+        reader_read(r);
+    }
+}
+
+/* Resets the reader and installs it as the callback of the stopped port. */
+static void reader_install(const bench_request_t *request, bool hold)
+{
+    reader.request = request;
+    reader.sequence = (sequence_t){0};
+    reader.restarted = false;
+    reader.missed = 0u;
+    atomic_store(&reader.received, 0u);
+    atomic_store(&reader.hold, hold);
+    pl_serial_callback_set(&port, PL_SERIAL_EVENT_RX, read_in_callback, &reader);
+}
+
+/* Stops the port and reads the characters that have not been reported. */
+static void reader_stop(bench_report_t *report)
+{
+    pl_serial_stop(&port);
+    reader_read(&reader);
+    errors_report(report);
+}
+
+/*
+ * The callback is the only reader. With BENCH_RESTART, the port is restarted at varying times while
+ * the host transmits. The host does not pause, so characters are missed between stop and start.
+ * They are determined from the sequence, which is unambiguous for less than one period (2.7 ms at
+ * 921600 baud).
+ */
+static void run_callback(const bench_request_t *request, bench_report_t *report)
+{
+    const pl_serial_config_t config = requested_config(request);
+    const uint32_t           restarts =
+        (request->flags & BENCH_RESTART) != 0u ? (uint32_t)BENCH_RESTARTS : 0u;
+
+    port_stop();
+    reader_install(request, false);
+    atomic_store(&handler_time.longest, 0u);
+    pl_serial_status_t status = port_run(&config);
+    uint32_t           received = 0u;
+    uint32_t           last_read = cycles();
+    uint32_t           started = last_read;
+
+    while (status == PL_SERIAL_OK &&
+           cycles() - last_read <
+               us_to_cycles(1000u * (received == 0u ? BENCH_START_MS : BENCH_QUIET_MS))) {
+        const uint32_t now = atomic_load(&reader.received);
+        const uint32_t interval_us = 500u + report->restarts * 37u % 2000u;
+
+        if (now != received) {
+            received = now;
+            last_read = cycles();
+        }
+        if (request->mask_us != 0u) {
+            block_interrupts(request->mask_us);
+        }
+        if (received != 0u && report->restarts < restarts &&
+            cycles() - started >= us_to_cycles(interval_us)) {
+            reader_stop(report);
+            reader.restarted = true;
+            status = pl_serial_start(&port);
+            started = cycles();
+            ++report->restarts;
+        }
+    }
+    if (status == PL_SERIAL_OK) {
+        reader_stop(report);
+    }
+    report->status = (uint32_t)-status;
+    report->received = reader.sequence.received;
+    report->mismatches = reader.sequence.mismatches;
+    report->missed = reader.missed;
+    report->handler_max = atomic_load(&handler_time.longest);
 }
 
 /* ---- Self-tests, return the source line of the failure or 0 ---- */
@@ -1328,38 +1464,39 @@ static uint32_t flow_ring_size(const flow_format_t *format)
     return 0u;
 }
 
+static const flow_format_t flow_formats[] = {
+    {{.baud = 921600u, .data_bits = 8u, .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
+     BENCH_RX_BUFFER,
+     BENCH_RX_RING,
+     251u},
+    {{.baud = 921600u,
+      .data_bits = 8u,
+      .parity = PL_SERIAL_PARITY_EVEN,
+      .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
+     BENCH_RX_BUFFER / 2u,
+     BENCH_RX_RING,
+     251u},
+    {{.baud = 921600u, .data_bits = 9u, .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
+     BENCH_RX_BUFFER / 2u,
+     BENCH_RX_RING / 2u,
+     509u},
+};
+
 static uint32_t test_flow(bench_report_t *report)
 {
-    static const flow_format_t formats[] = {
-        {{.baud = 921600u, .data_bits = 8u, .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
-         BENCH_RX_BUFFER,
-         BENCH_RX_RING,
-         251u},
-        {{.baud = 921600u,
-          .data_bits = 8u,
-          .parity = PL_SERIAL_PARITY_EVEN,
-          .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
-         BENCH_RX_BUFFER / 2u,
-         BENCH_RX_RING,
-         251u},
-        {{.baud = 921600u, .data_bits = 9u, .flow_rx = PL_SERIAL_FLOW_RTS_CTS},
-         BENCH_RX_BUFFER / 2u,
-         BENCH_RX_RING / 2u,
-         509u},
-    };
     static uint32_t (*const tests[])(const flow_format_t *format) = {
         flow_levels, flow_worst_case, flow_slow_reader, flow_ring_size};
     uint32_t line = 0u;
     (void)report;
 
-    for (size_t f = 0u; f < sizeof formats / sizeof formats[0] && line == 0u; ++f) {
+    for (size_t f = 0u; f < sizeof flow_formats / sizeof flow_formats[0] && line == 0u; ++f) {
         for (size_t t = 0u; t < sizeof tests / sizeof tests[0] && line == 0u; ++t) {
-            line = tests[t](&formats[f]);
+            line = tests[t](&flow_formats[f]);
         }
     }
     HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
     HAL_NVIC_EnableIRQ(USART3_IRQn);
-    return line != 0u ? line : flow_states(&formats[0].config);
+    return line != 0u ? line : flow_states(&flow_formats[0].config);
 }
 
 static bool driver_enabled(void)
@@ -1588,6 +1725,208 @@ static uint32_t test_fault(bench_report_t *report)
     return loopback_transfer(&control);
 }
 
+/* Test sequence of the reader: with 9 data bits, bit 8 is 1. */
+static bench_request_t reader_format(const pl_serial_config_t *config)
+{
+    return (bench_request_t){.data_bits = config->data_bits,
+                             .flags = config->data_bits == 9u ? BENCH_BIT8 : 0u};
+}
+
+static uint16_t reader_char(const bench_request_t *request, uint32_t index)
+{
+    return (uint16_t)(index % bench_period(8u) |
+                      ((request->flags & BENCH_BIT8) != 0u ? 0x100u : 0u));
+}
+
+/* Writes the next characters of the sequence, at most one chunk. Returns the number written. */
+static uint32_t reader_write(const bench_request_t *request, uint32_t sent, uint32_t total)
+{
+    const uint32_t count = total - sent < CHUNK ? total - sent : CHUNK;
+    uint16_t       wide[CHUNK];
+    uint8_t        bytes[CHUNK];
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        wide[i] = reader_char(request, sent + i);
+        bytes[i] = (uint8_t)wide[i];
+    }
+    return (uint32_t)pl_serial_write(&port, request->data_bits == 9u ? (const void *)wide : bytes,
+                                     count);
+}
+
+/* Waits until the callback has read a number of characters. Returns false on timeout. */
+static bool wait_reader(uint32_t count, uint32_t timeout_ms)
+{
+    const uint32_t start = HAL_GetTick();
+
+    while (atomic_load(&reader.received) < count) {
+        if (HAL_GetTick() - start > timeout_ms) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The application only writes, the callback only reads. */
+static uint32_t callback_transfer(const pl_serial_config_t *config, uint32_t total)
+{
+    const bench_request_t request = reader_format(config);
+    uint32_t              sent = 0u;
+
+    port_stop();
+    reader_install(&request, false);
+    EXPECT(port_run_loopback(config) == PL_SERIAL_OK);
+    const uint32_t start = HAL_GetTick();
+
+    while (sent < total) {
+        sent += reader_write(&request, sent, total);
+        EXPECT(HAL_GetTick() - start < 1000u);
+    }
+    EXPECT(wait_reader(total, 100u));
+    EXPECT(config->flow_rx == PL_SERIAL_FLOW_NONE || rts_asserted());
+    pl_serial_stop(&port);
+    reader_read(&reader);
+    EXPECT(reader.sequence.received == total);
+    EXPECT(reader.sequence.mismatches == 0u);
+    EXPECT(no_errors());
+    return 0u;
+}
+
+/*
+ * RTS is released while the callback does not read. The next character causes an event, in which
+ * the callback reads everything and thereby asserts RTS.
+ */
+static uint32_t callback_resume(const flow_format_t *format)
+{
+    const uint32_t release = format->ring_length - 3u * format->dma_length / 2u;
+    uint32_t       sent = 0u;
+
+    EXPECT(rts_asserted());
+    while (sent <= release) {
+        peer_send(reader_char(reader.request, sent));
+        ++sent;
+    }
+    wait_us(500u); /* two characters and the idle line */
+    EXPECT(!rts_asserted());
+    EXPECT(atomic_load(&reader.received) == 0u);
+    atomic_store(&reader.hold, false);
+    wait_us(500u);
+    EXPECT(!rts_asserted()); /* no event without a further character */
+    peer_send(reader_char(reader.request, sent));
+    ++sent;
+    EXPECT(wait_reader(sent, 10u));
+    EXPECT(rts_asserted());
+    EXPECT(reader.sequence.received == sent);
+    EXPECT(reader.sequence.mismatches == 0u);
+    EXPECT(no_errors());
+    return 0u;
+}
+
+/* Parameter and result of late_start(). */
+static const flow_format_t *late_start_format;
+static uint32_t             late_start_line;
+
+/* Starts the backend and returns after the reception has been paused and resumed. */
+static pl_serial_status_t late_start(void *ctx, pl_serial_port_t *started_port)
+{
+    const pl_serial_status_t status = pl_serial_stm32.start(ctx, started_port);
+
+    late_start_line = status == PL_SERIAL_OK ? callback_resume(late_start_format) : __LINE__;
+    return status;
+}
+
+/* RTS follows the reads of the callback, also before pl_serial_start() has returned. */
+static uint32_t callback_flow(const flow_format_t *format)
+{
+    static struct pl_serial_backend late;
+    const bench_request_t           request = reader_format(&format->config);
+
+    port_stop();
+    reader_install(&request, true);
+    EXPECT(port_run_loopback(&format->config) == PL_SERIAL_OK);
+    const uint32_t line = callback_resume(format);
+
+    if (line != 0u) {
+        return line;
+    }
+    pl_serial_stop(&port);
+
+    late = pl_serial_stm32;
+    late.start = late_start;
+    late_start_format = format;
+    late_start_line = __LINE__; /* not called */
+    port_attach(&late, tx_ring, sizeof tx_ring);
+    reader_install(&request, true);
+    EXPECT(port_run_loopback(&format->config) == PL_SERIAL_OK);
+    pl_serial_stop(&port);
+    EXPECT(port_init_default() == PL_SERIAL_OK);
+    return late_start_line;
+}
+
+/*
+ * The port is stopped at different points of a reception. The callback and the application together
+ * read every character that the DMA controller had stored before the stop.
+ */
+static uint32_t callback_stop(const pl_serial_config_t *config)
+{
+    enum { CHARS = 200, STOPS = 100 }; /* less than one DMA buffer */
+    const bench_request_t request = reader_format(config);
+    uint32_t              divided = 0u;
+
+    for (uint32_t i = 0u; i < STOPS; ++i) {
+        port_stop();
+        wait_us(50u); /* characters still in the UART */
+        reader_install(&request, false);
+        EXPECT(port_run_loopback(config) == PL_SERIAL_OK);
+        for (uint32_t sent = 0u; sent < CHARS;) {
+            sent += reader_write(&request, sent, CHARS);
+        }
+        wait_us(i * 23u);
+        const uint32_t before = BENCH_RX_BUFFER - __HAL_DMA_GET_COUNTER(huart3.hdmarx);
+
+        pl_serial_stop(&port);
+        const uint32_t after = BENCH_RX_BUFFER - __HAL_DMA_GET_COUNTER(huart3.hdmarx);
+        const uint32_t in_callback = reader.sequence.received;
+
+        reader_read(&reader);
+        const uint32_t total = reader.sequence.received;
+
+        EXPECT(total >= before && total <= after);
+        EXPECT(reader.sequence.mismatches == 0u);
+        EXPECT(no_errors());
+        divided += in_callback != 0u && total > in_callback ? 1u : 0u;
+    }
+    EXPECT(divided != 0u); /* the condition has occurred */
+    return 0u;
+}
+
+static uint32_t test_callback(bench_report_t *report)
+{
+    enum { TOTAL = 5000 };
+    uint32_t line = 0u;
+    (void)report;
+
+    for (size_t f = 0u; f < sizeof flow_formats / sizeof flow_formats[0] && line == 0u; ++f) {
+        pl_serial_config_t config = flow_formats[f].config;
+
+        line = callback_transfer(&config, TOTAL);
+        if (line == 0u) {
+            line = callback_flow(&flow_formats[f]);
+        }
+        if (line == 0u) {
+            config.flow_rx = PL_SERIAL_FLOW_NONE;
+            line = callback_transfer(&config, TOTAL);
+        }
+    }
+    /*
+     * The lengths include those for which the last characters arrive while the callback reads the
+     * first or the second half of the DMA buffer.
+     */
+    for (uint32_t total = 100u; total <= 300u && line == 0u; ++total) {
+        line = callback_transfer(&flow_formats[0].config, total);
+    }
+    return line != 0u ? line : callback_stop(&flow_formats[0].config);
+}
+
 /* ---- Requests ---- */
 
 typedef uint32_t (*self_test_t)(bench_report_t *report);
@@ -1640,7 +1979,7 @@ void bench_target_run(void)
         [BENCH_TEST_RESTART] = test_restart,     [BENCH_TEST_TX_IDLE] = test_tx_idle,
         [BENCH_TEST_LINES] = test_lines,         [BENCH_TEST_FLOW] = test_flow,
         [BENCH_TEST_RS485] = test_rs485,         [BENCH_TEST_FAULT] = test_fault,
-        [BENCH_TEST_DELAY] = test_delayed_write,
+        [BENCH_TEST_DELAY] = test_delayed_write, [BENCH_TEST_CALLBACK] = test_callback,
     };
     static bench_request_t request;
     static bench_report_t  report;
@@ -1663,7 +2002,11 @@ void bench_target_run(void)
         report = (bench_report_t){.command = request.command};
         if (request.command == BENCH_RUN) {
             send_report(&report);
-            run_transfer(&request, &report);
+            if ((request.flags & BENCH_CALLBACK) != 0u) {
+                run_callback(&request, &report);
+            } else {
+                run_transfer(&request, &report);
+            }
             control_run();
         } else if (request.command < sizeof self_tests / sizeof self_tests[0]) {
             report.failed_line = self_tests[request.command](&report);
