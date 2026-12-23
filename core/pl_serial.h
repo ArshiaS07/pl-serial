@@ -163,16 +163,14 @@ typedef struct {
  *   pl_serial_stats()
  *   pl_serial_fault()
  *
- * Reading in the callback allows received characters to be assigned a time of arrival: the time is
- * taken after the read, as the read may include characters that arrived during the callback. For
- * the same reason, a later PL_SERIAL_EVENT_RX may find no characters. Characters received during
- * pl_serial_stop() are not reported and can be read after it has returned.
+ * Reading in the callback allows received characters to be assigned a time of arrival. No characters
+ * are added to the receive ring during the callback: those it finds have arrived before the call.
+ * Characters that arrive in the meantime are reported by a further event. Characters received
+ * during pl_serial_stop() are not reported and can be read after it has returned.
  *
- * The callback reads the number of characters returned by a single call of pl_serial_rx_count(). A
- * loop that reads until no characters are left may not end while the peer transmits, because
- * characters that arrive in the meantime are added. They are reported by a further event.
- * Characters that the callback leaves for another reason are not reported before further ones
- * arrive, which a peer paused by receive flow control does not transmit.
+ * A callback that reads should read until no characters are left. The remaining ones are not
+ * reported before further characters arrive, which a peer paused by receive flow control does not
+ * transmit.
  *
  * @param ctx     Context pointer passed to pl_serial_callback_set().
  * @param events  Combination of PL_SERIAL_EVENT_ bits.

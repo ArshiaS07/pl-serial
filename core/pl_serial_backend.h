@@ -4,10 +4,11 @@
  *
  * A backend is a constant function table and a context per port. All functions of the table are
  * called from the application context. The callback may call rx_poll() and rx_consumed() as well,
- * during pl_serial_backend_notify() and pl_serial_backend_fault(). Between start() and the return
- * of stop(), the backend context produces into port->rx and consumes from port->tx through the
- * pl_ringbuf functions. With 9 data bits, characters are uint16_t and must be committed and
- * consumed as a whole.
+ * during pl_serial_backend_notify() and pl_serial_backend_fault(). No characters may be added to
+ * port->rx during these two functions, so that a callback that reads until none are left ends.
+ * Between start() and the return of stop(), the backend context produces into port->rx and consumes
+ * from port->tx through the pl_ringbuf functions. With 9 data bits, characters are uint16_t and must
+ * be committed and consumed as a whole.
  */
 #ifndef PL_SERIAL_BACKEND_H
 #define PL_SERIAL_BACKEND_H
@@ -43,8 +44,9 @@ struct pl_serial_backend {
     bool (*tx_idle)(void *ctx);
 
     /**
-     * Commits received characters that the backend context has not committed yet. Must be safe
-     * against the backend context. NULL if not applicable.
+     * Commits received characters that the backend context has not committed yet. Commits none
+     * during pl_serial_backend_notify() and pl_serial_backend_fault(). Must be safe against the
+     * backend context. NULL if not applicable.
      */
     void (*rx_poll)(void *ctx);
 

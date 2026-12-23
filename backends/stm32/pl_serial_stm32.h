@@ -127,6 +127,7 @@ typedef struct pl_serial_stm32_ctx {
     uint16_t                    rx_length;   /**< Receive buffer size in characters. */
     uint16_t                    rx_position; /**< Next character to be copied. */
     uint32_t                    rx_events;   /**< Events not reported yet. */
+    bool                        notifying;   /**< The callback is being called. */
     bool                        rx_active;   /**< Characters received since the last idle line. */
     uint16_t                    tx_length;   /**< Characters of the current DMA transfer. */
     bool                        tx_active;   /**< Transmitter in use, up to the last stop bit. */

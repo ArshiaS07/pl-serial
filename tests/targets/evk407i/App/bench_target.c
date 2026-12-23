@@ -476,18 +476,16 @@ typedef struct {
 static reader_t reader;
 
 /*
- * Reads and compares the characters available at the time of the call. Characters that arrive during
- * the call are reported by a further event.
+ * Reads and compares characters until none are left. Without optimization, the loop is slower than
+ * the reception at 921600 baud.
  */
 static void reader_read(reader_t *r)
 {
     uint16_t       chunk[CHUNK];
     const uint32_t period = bench_period(8u);
-    size_t         available = pl_serial_rx_count(&port);
+    size_t         count = pl_serial_read(&port, chunk, CHUNK);
 
-    while (available != 0u) {
-        const size_t count = pl_serial_read(&port, chunk, available < CHUNK ? available : CHUNK);
-
+    while (count != 0u) {
         if (r->restarted) {
             const uint32_t first = ((const uint8_t *)chunk)[0]; /* low byte of a wide character */
 
@@ -496,7 +494,7 @@ static void reader_read(reader_t *r)
             r->restarted = false;
         }
         sequence_check(&r->sequence, chunk, count, r->request);
-        available -= count;
+        count = pl_serial_read(&port, chunk, CHUNK);
     }
     atomic_store(&r->received, r->sequence.received);
 }
@@ -1899,6 +1897,79 @@ static uint32_t callback_stop(const pl_serial_config_t *config)
     return 0u;
 }
 
+/* Shared by unchanged_callback(), which runs in interrupts, and the application. */
+typedef struct {
+    atomic_bool send;     /* transmit a character during the next callback */
+    atomic_uint reported; /* events of the callbacks that transmitted a character */
+    atomic_bool changed;  /* the number of characters changed during a callback */
+    atomic_uint read;
+} unchanged_t;
+
+/* Receives a character during the callback and checks that it is not added to the ring. */
+static void unchanged_callback(void *ctx, uint32_t bits)
+{
+    unchanged_t *u = ctx;
+    uint8_t      c = 0u;
+    size_t       count = pl_serial_rx_count(&port);
+
+    if (atomic_exchange(&u->send, false)) {
+        huart3.Instance->DR = 'x';
+        wait_us(50u); /* two characters and the idle line at 921600 baud */
+        (void)atomic_fetch_or(&u->reported, bits);
+    }
+    if (pl_serial_rx_count(&port) != count) {
+        atomic_store(&u->changed, true);
+    }
+    while (count != 0u && pl_serial_read(&port, &c, 1u) == 1u) {
+        --count;
+        (void)atomic_fetch_add(&u->read, 1u);
+    }
+    if (count != 0u || pl_serial_read(&port, &c, 1u) != 0u) {
+        atomic_store(&u->changed, true);
+    }
+}
+
+/* Causes each event that a callback may read in, with a character that arrives in the meantime. */
+static uint32_t callback_unchanged(const pl_serial_config_t *config)
+{
+    static const uint32_t kinds[] = {PL_SERIAL_EVENT_RX, PL_SERIAL_EVENT_TX_IDLE,
+                                     PL_SERIAL_EVENT_LINES, PL_SERIAL_EVENT_FAULT};
+    static unchanged_t    state;
+
+    for (size_t i = 0u; i < sizeof kinds / sizeof kinds[0]; ++i) {
+        const uint32_t kind = kinds[i];
+        const uint32_t sent =
+            kind == PL_SERIAL_EVENT_RX || kind == PL_SERIAL_EVENT_TX_IDLE ? 2u : 1u;
+
+        port_stop();
+        atomic_store(&state.send, true);
+        atomic_store(&state.reported, 0u);
+        atomic_store(&state.changed, false);
+        atomic_store(&state.read, 0u);
+        pl_serial_callback_set(&port, kind | PL_SERIAL_EVENT_RX, unchanged_callback, &state);
+        EXPECT(port_run_loopback(config) == PL_SERIAL_OK);
+        if (kind == PL_SERIAL_EVENT_RX) {
+            peer_send('a');
+        } else if (kind == PL_SERIAL_EVENT_TX_IDLE) {
+            EXPECT(pl_serial_write_all(&port, "a", 1u));
+        } else if (kind == PL_SERIAL_EVENT_LINES) {
+            __disable_irq(); /* as in the interrupt of the modem input */
+            pl_serial_stm32_exti_callback(&backend, SERIAL_CTS_Pin);
+            __enable_irq();
+        } else {
+            huart3.gState = HAL_UART_STATE_BUSY; /* the HAL rejects the transmission */
+            EXPECT(pl_serial_write_all(&port, "a", 1u));
+            huart3.gState = HAL_UART_STATE_READY;
+        }
+        wait_us(500u);
+        EXPECT(atomic_load(&state.reported) == kind);
+        EXPECT(!atomic_load(&state.changed));
+        EXPECT(atomic_load(&state.read) == sent); /* reported by a further event */
+        EXPECT(no_errors());
+    }
+    return 0u;
+}
+
 static uint32_t test_callback(bench_report_t *report)
 {
     enum { TOTAL = 5000 };
@@ -1923,6 +1994,9 @@ static uint32_t test_callback(bench_report_t *report)
      */
     for (uint32_t total = 100u; total <= 300u && line == 0u; ++total) {
         line = callback_transfer(&flow_formats[0].config, total);
+    }
+    if (line == 0u) {
+        line = callback_unchanged(&flow_formats[0].config);
     }
     return line != 0u ? line : callback_stop(&flow_formats[0].config);
 }

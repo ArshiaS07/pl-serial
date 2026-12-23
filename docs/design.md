@@ -40,10 +40,15 @@ function blocks; blocking calls can be implemented on top of the API.
 
 The notification callback may take the role of the consumer. While the port is
 running, no other context may then read or discard received characters. This is
-the way to determine when characters arrived: the callback reads them, takes the
-time and passes both on. It runs in the backend context, so slow operations such
+the way to determine when characters arrived: the callback takes the time, reads
+them and passes both on. It runs in the backend context, so slow operations such
 as writing a file belong to another context. `pl_serial_stats()` and
 `pl_serial_fault()` may always be called in the callback.
+
+A backend adds no characters to the receive ring while it calls the callback.
+All characters that the callback finds arrived before the call, and reading
+until none are left ends, even if the peer transmits faster than the callback
+reads.
 
 ## Port states
 
@@ -247,7 +252,7 @@ USART --DMA--> circular buffer --interrupt--> receive ring --> application
 The DMA controller writes continuously. The half transfer, transfer complete
 and idle line interrupts copy new characters into the ring;
 `pl_serial_read()` and `pl_serial_rx_count()` do the same for characters that
-have not caused an interrupt yet.
+have not caused an interrupt yet, except in the notification callback.
 
 The DMA buffer is separate from the receive ring because the DMA controller
 cannot be prevented from overwriting unread characters. To overwrite a character

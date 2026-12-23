@@ -135,6 +135,14 @@ static void rts_update(const pl_serial_stm32_t *ctx)
     }
 }
 
+/** Reports events. Interrupt context, or interrupts disabled. */
+static void notify(pl_serial_stm32_t *ctx, uint32_t events)
+{
+    ctx->notifying = true;
+    pl_serial_backend_notify(ctx->port, events);
+    ctx->notifying = false;
+}
+
 /** Sets the fault state. Interrupt context, or interrupts disabled. */
 static void fault(pl_serial_stm32_t *ctx)
 {
@@ -142,7 +150,9 @@ static void fault(pl_serial_stm32_t *ctx)
     ctx->tx_active = false;
     rs485_drive(ctx, false);
     rts_drive(ctx, false);
+    ctx->notifying = true;
     pl_serial_backend_fault(ctx->port);
+    ctx->notifying = false;
 }
 
 /** Returns true if the number of set bits is odd. */
@@ -234,7 +244,7 @@ static void rx_notify(pl_serial_stm32_t *ctx)
 
     ctx->rx_events = 0u;
     if (events != 0u) {
-        pl_serial_backend_notify(ctx->port, events);
+        notify(ctx, events);
     }
 }
 
@@ -325,7 +335,7 @@ static void tx_next(pl_serial_stm32_t *ctx)
     if (!tx_dma_start(ctx) && pl_serial_fault(ctx->port) == PL_SERIAL_OK) {
         ctx->tx_active = false;
         rs485_drive(ctx, false);
-        pl_serial_backend_notify(ctx->port, PL_SERIAL_EVENT_TX_IDLE);
+        notify(ctx, PL_SERIAL_EVENT_TX_IDLE);
     }
 }
 
@@ -626,8 +636,13 @@ static void stm32_rx_poll(void *ctx_)
     pl_serial_stm32_t *ctx = ctx_;
     const uint32_t     primask = irq_disable();
 
-    /* The events are reported by the interrupt that follows every reception. */
-    rx_copy(ctx);
+    /*
+     * The events are reported by the interrupt that follows every reception. This includes the
+     * characters received during the callback, for which the ring must not change.
+     */
+    if (!ctx->notifying) {
+        rx_copy(ctx);
+    }
     irq_restore(primask);
 }
 
@@ -789,7 +804,7 @@ void pl_serial_stm32_exti_callback(pl_serial_stm32_t *ctx, uint16_t pin)
 
         if (input && ctx->lines[i].port != NULL && (ctx->lines[i].pin & pin) != 0u &&
             ctx->port != NULL) {
-            pl_serial_backend_notify(ctx->port, PL_SERIAL_EVENT_LINES);
+            notify(ctx, PL_SERIAL_EVENT_LINES);
         }
     }
 }

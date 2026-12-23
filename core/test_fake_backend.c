@@ -20,6 +20,14 @@ static pl_serial_status_t fake_configure(void *ctx, const pl_serial_config_t *co
     return fake->configure_result;
 }
 
+static void fake_rx_poll(void *ctx)
+{
+    fake_backend_t *fake = ctx;
+
+    (void)pl_ringbuf_write(&fake->port->rx, fake->held, fake->held_bytes);
+    fake->held_bytes = 0u;
+}
+
 static pl_serial_status_t fake_start(void *ctx, pl_serial_port_t *port)
 {
     fake_backend_t *fake = ctx;
@@ -27,6 +35,7 @@ static pl_serial_status_t fake_start(void *ctx, pl_serial_port_t *port)
     ++fake->start_calls;
     fake->port = port;
     if (fake->start_events != 0u) {
+        fake_rx_poll(fake); /* no characters are added during the callback */
         pl_serial_backend_notify(port, fake->start_events);
     }
     return fake->start_result;
@@ -51,14 +60,6 @@ static bool fake_tx_idle(void *ctx)
     const fake_backend_t *fake = ctx;
 
     return !fake->in_flight;
-}
-
-static void fake_rx_poll(void *ctx)
-{
-    fake_backend_t *fake = ctx;
-
-    (void)pl_ringbuf_write(&fake->port->rx, fake->held, fake->held_bytes);
-    fake->held_bytes = 0u;
 }
 
 static void fake_rx_consumed(void *ctx)
