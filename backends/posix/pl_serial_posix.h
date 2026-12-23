@@ -21,7 +21,9 @@
  *   PL_SERIAL_CAP_ERRORS,
  *   PL_SERIAL_CAP_ERRORS_EXACT   driver supports TIOCGICOUNT; some adapters report no errors to the
  *                                driver, in which case the counters remain 0
- *   PL_SERIAL_CAP_LINES          driver supports TIOCMGET; inputs are sampled every 10 ms
+ *   PL_SERIAL_CAP_LINES          driver supports TIOCMGET; inputs are sampled every 10 ms if a
+ *                                callback is set; with a USB adapter, a sample occupies the I/O
+ *                                thread for approx. 0.4 ms
  *   PL_SERIAL_CAP_RS485          driver supports TIOCGRS485; the driver enable is RTS, delays are
  *                                whole milliseconds; an RS-485 mode already enabled in the driver
  *                                remains active until pl_serial_rs485_set() is called

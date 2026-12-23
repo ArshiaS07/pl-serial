@@ -26,6 +26,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 /*
@@ -240,6 +241,15 @@ static bool lines_changed(pl_serial_posix_t *ctx)
     return ioctl(ctx->fd, TIOCMGET, &ctx->lines) == 0 && ((ctx->lines ^ before) & inputs) != 0;
 }
 
+/** Returns a monotonic time in milliseconds. */
+static int64_t now_ms(void)
+{
+    struct timespec t;
+
+    (void)clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
 /** Blocks until stop() is called. */
 static void wait_for_stop(const pl_serial_posix_t *ctx)
 {
@@ -256,12 +266,17 @@ static void *io_thread(void *arg)
     pl_serial_posix_t *ctx = arg;
     pl_serial_port_t  *port = ctx->port;
     const bool watch_lines = port->callback != NULL && (ctx->caps & PL_SERIAL_CAP_LINES) != 0u;
+    int64_t    lines_due = now_ms() + LINES_STEP_MS;
     int        error = 0;
 
     while (error == 0 && !atomic_load(&ctx->stopping)) {
         struct pollfd fds[2] = {{.fd = ctx->fd}, {.fd = ctx->wake[0], .events = POLLIN}};
-        int           timeout = watch_lines ? LINES_STEP_MS : -1;
+        int           timeout = -1;
 
+        if (watch_lines) {
+            const int64_t left = lines_due - now_ms();
+            timeout = left > 0 ? (int)left : 0;
+        }
         (void)pthread_mutex_lock(&ctx->lock);
         /* With flow control, characters that do not fit into the ring remain in the kernel. */
         const bool room = !ctx->flow_rx || pl_ringbuf_space(&port->rx) != 0u;
@@ -279,15 +294,19 @@ static void *io_thread(void *arg)
             drain_wakes(ctx);
         }
         (void)pthread_mutex_lock(&ctx->lock);
-        uint32_t events = io_pass(ctx, fds[0].revents, &error);
+        const uint32_t events = io_pass(ctx, fds[0].revents, &error);
         (void)pthread_mutex_unlock(&ctx->lock);
-
-        /* Not under the lock: USB adapters require a transfer. */
-        if (watch_lines && error == 0 && lines_changed(ctx)) {
-            events |= PL_SERIAL_EVENT_LINES;
-        }
         if (events != 0u) {
             pl_serial_backend_notify(port, events);
+        }
+
+        /* USB adapters require a transfer, approx. 0.4 ms: not under the lock, and after the other
+         * events have been reported. */
+        if (watch_lines && error == 0 && now_ms() >= lines_due) {
+            if (lines_changed(ctx)) {
+                pl_serial_backend_notify(port, PL_SERIAL_EVENT_LINES);
+            }
+            lines_due = now_ms() + LINES_STEP_MS;
         }
     }
     if (error != 0) {

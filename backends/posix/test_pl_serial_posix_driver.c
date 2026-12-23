@@ -16,6 +16,9 @@
 #include <sys/syscall.h>
 #include <termios.h>
 
+/* Blocks read() after characters have been read. */
+#define HOLD_READ 1ul
+
 /* State of the simulated driver, shared with the I/O thread. */
 static struct {
     pthread_mutex_t               lock;
@@ -23,13 +26,14 @@ static struct {
     bool                          no_lines;
     bool                          no_rs485;
     struct serial_icounter_struct counts;
-    bool                          hold_counts; /* block calls of TIOCGICOUNT */
-    unsigned                      held;        /* number of blocked calls */
-    int                           queued;      /* characters in the output queue */
-    int                           input;       /* characters in the input queue */
-    int                           read_errno;  /* error returned by read(), 0 for none */
-    int                           lines;       /* TIOCM bits */
-    bool                          loopback;    /* RTS connected to CTS, DTR to DSR and DCD */
+    unsigned long                 hold;       /* blocked ioctl() request, HOLD_READ, or 0 */
+    unsigned                      held;       /* number of blocked calls */
+    unsigned                      samples;    /* calls of TIOCMGET */
+    int                           queued;     /* characters in the output queue */
+    int                           input;      /* characters in the input queue */
+    int                           read_errno; /* error returned by read(), 0 for none */
+    int                           lines;      /* TIOCM bits */
+    bool                          loopback;   /* RTS connected to CTS, DTR to DSR and DCD */
     struct serial_rs485           rs485;
     unsigned                      rs485_enables;    /* number of times the mode was enabled */
     uint32_t                      rs485_lost_flags; /* flags not supported by the driver */
@@ -49,8 +53,9 @@ static void reset_driver(void)
     drv.no_lines = false;
     drv.no_rs485 = false;
     (void)memset(&drv.counts, 0, sizeof drv.counts);
-    drv.hold_counts = false;
+    drv.hold = 0u;
     drv.held = 0u;
+    drv.samples = 0u;
     drv.queued = 0;
     drv.input = 0;
     drv.read_errno = 0;
@@ -132,6 +137,7 @@ static int driver_ioctl(unsigned long request, void *arg, bool *handled)
         *(int *)arg = drv.input;
         return 0;
     case TIOCMGET:
+        ++drv.samples;
         *(int *)arg = line_levels();
         return drv.no_lines ? not_supported() : 0;
     case TIOCMBIS:
@@ -155,16 +161,28 @@ static int driver_ioctl(unsigned long request, void *arg, bool *handled)
     }
 }
 
-/* Blocks while hold_counts is set. */
-static void wait_while_held(void)
+/* Blocks while the request is held. */
+static void wait_while_held(unsigned long request)
 {
     bool hold = false;
 
-    WITH_DRIVER(hold = drv.hold_counts; drv.held += hold ? 1u : 0u);
+    WITH_DRIVER(hold = drv.hold == request; drv.held += hold ? 1u : 0u);
     while (hold) {
         sleep_ms(1);
-        WITH_DRIVER(hold = drv.hold_counts);
+        WITH_DRIVER(hold = drv.hold == request);
     }
+}
+
+/* Waits until a call is blocked. */
+static void wait_until_held(void)
+{
+    unsigned held = 0u;
+
+    for (int waited = 0; held == 0u && waited < WAIT_MS; ++waited) {
+        sleep_ms(1);
+        WITH_DRIVER(held = drv.held);
+    }
+    PL_CHECK_EQ(held, 1);
 }
 
 int ioctl(int fd, unsigned long request, ...)
@@ -176,9 +194,7 @@ int ioctl(int fd, unsigned long request, ...)
     va_start(args, request);
     void *arg = va_arg(args, void *);
     va_end(args);
-    if (request == TIOCGICOUNT) {
-        wait_while_held();
-    }
+    wait_while_held(request);
     WITH_DRIVER(result = driver_ioctl(request, arg, &handled));
     return handled ? result : (int)syscall(SYS_ioctl, fd, request, arg);
 }
@@ -191,7 +207,13 @@ ssize_t read(int fd, void *dst, size_t size)
         errno = error;
         return -1;
     }
-    return (ssize_t)syscall(SYS_read, fd, dst, size);
+
+    const ssize_t n = (ssize_t)syscall(SYS_read, fd, dst, size);
+
+    if (n > 0) {
+        wait_while_held(HOLD_READ);
+    }
+    return n;
 }
 
 int tcsetattr(int fd, int actions, const struct termios *t)
@@ -357,6 +379,62 @@ static void test_lines_event(void)
     }
     sleep_ms(QUIET_MS);
     PL_CHECK_EQ(event_count(&p, PL_SERIAL_EVENT_LINES), events);
+    tear_down(&p);
+}
+
+/* The lines are sampled at a fixed interval, also while characters are received. */
+static void test_lines_sampling_interval(void)
+{
+    enum { CHARACTERS = 200, STEP_MS = 10 };
+    static posix_port_t p;
+    struct timespec     start;
+    struct timespec     end;
+    unsigned            before = 0u;
+    unsigned            samples = 0u;
+    set_up_on_driver(&p);
+
+    run(&p, &config_8n1);
+    (void)clock_gettime(CLOCK_MONOTONIC, &start);
+    WITH_DRIVER(before = drv.samples);
+    for (unsigned i = 1u; i <= CHARACTERS; ++i) {
+        peer_write(&p, "x", 1u);
+        WAIT_FOR(event_count(&p, PL_SERIAL_EVENT_RX) == i);
+    }
+    WITH_DRIVER(samples = drv.samples - before);
+    (void)clock_gettime(CLOCK_MONOTONIC, &end);
+
+    const long ms = (end.tv_sec - start.tv_sec) * 1000 + (end.tv_nsec - start.tv_nsec) / 1000000;
+    PL_CHECK(samples >= 2u);
+    PL_CHECK(samples <= (unsigned)(ms / STEP_MS) + 1u);
+    pl_serial_stop(&p.port);
+
+    /* Not sampled without a callback. */
+    pl_serial_callback_set(&p.port, NULL, NULL);
+    run(&p, &config_8n1);
+    WITH_DRIVER(before = drv.samples);
+    sleep_ms(QUIET_MS);
+    WITH_DRIVER(samples = drv.samples - before);
+    PL_CHECK_EQ(samples, 0);
+    tear_down(&p);
+}
+
+/* Received characters are reported before a sample that is due at the same time. */
+static void test_lines_sampling_after_events(void)
+{
+    static posix_port_t p;
+    set_up_on_driver(&p);
+
+    run(&p, &config_8n1);
+    WITH_DRIVER(drv.hold = HOLD_READ);
+    peer_write(&p, "x", 1u);
+    wait_until_held();
+    sleep_ms(QUIET_MS); /* the sample is due */
+    WITH_DRIVER(drv.lines ^= TIOCM_CTS; drv.held = 0u; drv.hold = TIOCMGET);
+    wait_until_held();
+    PL_CHECK_EQ(event_count(&p, PL_SERIAL_EVENT_RX), 1);
+    PL_CHECK_EQ(event_count(&p, PL_SERIAL_EVENT_LINES), 0);
+    WITH_DRIVER(drv.hold = 0u);
+    WAIT_FOR(event_count(&p, PL_SERIAL_EVENT_LINES) == 1u);
     tear_down(&p);
 }
 
@@ -559,21 +637,16 @@ static void test_rx_discard_in_transit(void)
 {
     static posix_port_t p;
     pthread_t           discarder;
-    unsigned            held = 0u;
     set_up_on_driver(&p);
 
     pl_serial_callback_set(&p.port, NULL, NULL); /* no line sampling */
     run(&p, &config_8n1);
-    WITH_DRIVER(drv.hold_counts = true);
+    WITH_DRIVER(drv.hold = TIOCGICOUNT);
     peer_write(&p, "x", 1u);
-    for (int waited = 0; held == 0u && waited < WAIT_MS; ++waited) {
-        sleep_ms(1);
-        WITH_DRIVER(held = drv.held);
-    }
-    PL_CHECK_EQ(held, 1);
+    wait_until_held();
     PL_CHECK_EQ(pthread_create(&discarder, NULL, discard_thread, &p.port), 0);
     sleep_ms(QUIET_MS);
-    WITH_DRIVER(drv.hold_counts = false);
+    WITH_DRIVER(drv.hold = 0u);
     PL_CHECK_EQ(pthread_join(discarder, NULL), 0);
     sleep_ms(QUIET_MS);
     PL_CHECK_EQ(pl_serial_rx_count(&p.port), 0);
@@ -701,6 +774,8 @@ int main(void)
     test_configure_frame_formats();
     test_lines_get_set();
     test_lines_event();
+    test_lines_sampling_interval();
+    test_lines_sampling_after_events();
     test_lines_loopback();
     test_error_counters();
     test_input_queue_limit();
