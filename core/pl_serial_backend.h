@@ -110,6 +110,8 @@ void pl_serial_backend_tx_clear(pl_serial_port_t *port);
 /**
  * @brief Reports events to the application. Backend context only.
  *
+ * Events that are not in port->events are ignored. A backend does not have to detect them.
+ *
  * The reported state must be visible before the call: characters committed, errors counted, and
  * port->tx empty for PL_SERIAL_EVENT_TX_IDLE. Faults are reported by pl_serial_backend_fault().
  *

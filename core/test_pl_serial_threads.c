@@ -172,7 +172,7 @@ static void start(pl_serial_port_t *port, loop_t *loop, uint8_t data_bits)
     (void)memset(loop, 0, sizeof *loop);
     (void)pthread_mutex_init(&loop->lock, NULL);
     pl_serial_init(port, &loop_backend, loop, &buffers);
-    pl_serial_callback_set(port, on_events, NULL);
+    pl_serial_callback_set(port, PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_FAULT, on_events, NULL);
     PL_CHECK_EQ(pl_serial_configure(port, &config), PL_SERIAL_OK);
     PL_CHECK_EQ(pl_serial_start(port), PL_SERIAL_OK);
 }

@@ -439,13 +439,22 @@ static void test_notify(void)
     set_up(&f);
 
     pl_serial_backend_notify(&f.port, PL_SERIAL_EVENT_RX); /* no callback set */
-    pl_serial_callback_set(&f.port, record_events, &record);
+    pl_serial_callback_set(&f.port, PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_RX_IDLE, record_events,
+                           &record);
     pl_serial_backend_notify(&f.port, PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_RX_IDLE);
     PL_CHECK_EQ(record.calls, 1);
     PL_CHECK_EQ(record.events, PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_RX_IDLE);
-    pl_serial_callback_set(&f.port, NULL, NULL);
+
+    /* Events that were not requested */
+    pl_serial_backend_notify(&f.port, PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_ERROR);
+    PL_CHECK_EQ(record.calls, 2);
+    PL_CHECK_EQ(record.events, PL_SERIAL_EVENT_RX);
+    pl_serial_backend_notify(&f.port, PL_SERIAL_EVENT_LINES);
+    PL_CHECK_EQ(record.calls, 2);
+
+    pl_serial_callback_set(&f.port, PL_SERIAL_EVENT_RX, NULL, NULL);
     pl_serial_backend_notify(&f.port, PL_SERIAL_EVENT_RX);
-    PL_CHECK_EQ(record.calls, 1);
+    PL_CHECK_EQ(record.calls, 2);
 }
 
 static void test_fault(void)
@@ -455,7 +464,7 @@ static void test_fault(void)
     fixture_t      f;
     set_up(&f);
 
-    pl_serial_callback_set(&f.port, record_events, &record);
+    pl_serial_callback_set(&f.port, PL_SERIAL_EVENT_FAULT, record_events, &record);
     PL_CHECK_EQ(pl_serial_start(&f.port), PL_SERIAL_OK);
     PL_CHECK_EQ(pl_serial_fault(&f.port), PL_SERIAL_OK);
     PL_CHECK(pl_ringbuf_put(&f.port.rx, 7u));

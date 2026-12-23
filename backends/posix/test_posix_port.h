@@ -23,6 +23,11 @@ enum {
     QUIET_MS = 50,  /* observation time for the absence of an event */
 };
 
+/* All events that the backend reports. */
+#define EVENTS                                                                                     \
+    (PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_TX_IDLE | PL_SERIAL_EVENT_ERROR |                        \
+     PL_SERIAL_EVENT_FAULT | PL_SERIAL_EVENT_LINES)
+
 /* Flow control characters. */
 #define XON  "\x11"
 #define XOFF "\x13"
@@ -83,7 +88,7 @@ static inline void set_up(posix_port_t *p)
     }
     open_device(p);
     pl_serial_init(&p->port, &pl_serial_posix, &p->ctx, &buffers);
-    pl_serial_callback_set(&p->port, record_events, p);
+    pl_serial_callback_set(&p->port, EVENTS, record_events, p);
 }
 
 /* Configures and starts the port. */

@@ -22,8 +22,8 @@ if(PL_SERIAL_BUILD_TESTS)
               write_stopped write_null_src write_all_null_port write_all_stopped read_null_port
               read_null_dst rx_count_null_port tx_space_null_port tx_idle_null_port
               tx_idle_stopped caps_null_port callback_set_null_port callback_set_running
-              stats_null_port stats_null_stats fault_null_port count_null_port
-              count_kind_out_of_range notify_null_port backend_fault_null_port
+              callback_set_no_events stats_null_port stats_null_stats fault_null_port
+              count_null_port count_kind_out_of_range notify_null_port backend_fault_null_port
               lines_available_null_port lines_get_null_port lines_get_null_lines
               lines_set_null_port start_after_line_error rs485_set_null_port rs485_set_null_config
               rs485_set_running break_set_null_port break_set_stopped rx_discard_null_port

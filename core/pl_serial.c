@@ -154,11 +154,14 @@ uint32_t pl_serial_caps(const pl_serial_port_t *port)
     return port->backend->caps(port->backend_ctx);
 }
 
-void pl_serial_callback_set(pl_serial_port_t *port, pl_serial_callback_t callback, void *ctx)
+void pl_serial_callback_set(pl_serial_port_t *port, uint32_t events, pl_serial_callback_t callback,
+                            void *ctx)
 {
     assert(port != NULL);
     assert(!port->running);
+    assert(callback == NULL || events != 0u);
 
+    port->events = callback != NULL ? events : 0u;
     port->callback = callback;
     port->callback_ctx = ctx;
 }
@@ -446,8 +449,10 @@ void pl_serial_backend_notify(pl_serial_port_t *port, uint32_t events)
 {
     assert(port != NULL);
 
-    if (port->callback != NULL) {
-        port->callback(port->callback_ctx, events);
+    const uint32_t requested = events & port->events;
+
+    if (requested != 0u) {
+        port->callback(port->callback_ctx, requested);
     }
 }
 

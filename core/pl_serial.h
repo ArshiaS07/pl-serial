@@ -191,6 +191,7 @@ typedef struct {
     uint32_t                   rs485_line; /**< Output controlled by RS-485. */
     bool                       running;
     bool                       break_active;
+    uint32_t                   events; /**< Events to report, 0 without a callback. */
     pl_serial_callback_t       callback;
     void                      *callback_ctx;
     PL_ATOMIC(uint16_t) counts[PL_SERIAL_COUNTS]; /**< Written by the backend while running. */
@@ -254,11 +255,17 @@ uint32_t pl_serial_caps(const pl_serial_port_t *port);
 /**
  * @brief Sets the notification callback of a stopped port.
  *
+ * Only the events in @p events are reported. A backend may have to poll for an event, so events
+ * that are not used should not be requested. Events that the port does not support do not occur,
+ * see pl_serial_caps().
+ *
  * @param port      Stopped port.
+ * @param events    Combination of PL_SERIAL_EVENT_ bits, not 0. Ignored if @p callback is NULL.
  * @param callback  Callback, or NULL to disable notifications.
  * @param ctx       Context pointer passed to the callback.
  */
-void pl_serial_callback_set(pl_serial_port_t *port, pl_serial_callback_t callback, void *ctx);
+void pl_serial_callback_set(pl_serial_port_t *port, uint32_t events, pl_serial_callback_t callback,
+                            void *ctx);
 
 /**
  * @brief Starts a configured port.

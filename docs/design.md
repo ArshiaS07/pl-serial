@@ -183,6 +183,8 @@ detected by an assertion. RS-485 mode, if used, must also be configured again.
 | `FAULT` | The port entered the fault state |
 | `LINES` | A modem input changed |
 
+Only the events requested with `pl_serial_callback_set()` are reported.
+
 The state described by an event is visible to the application before the event
 is reported. `RX_IDLE` requires `PL_SERIAL_CAP_RX_IDLE`.
 
@@ -198,7 +200,7 @@ is reported. `RX_IDLE` requires `PL_SERIAL_CAP_RX_IDLE`.
 | Full receive ring, no receive flow control | Excess characters are discarded and counted as `RX_FULL` |
 | Full receive ring, receive flow control | Characters remain in the kernel, which pauses the peer |
 | Transmitter idle | Kernel output queue empty; USB adapter buffers are not included |
-| Modem inputs | Sampled every 10 ms if a notification callback is set, after other events have been reported |
+| Modem inputs | Sampled every 10 ms if `LINES` is requested, after other events have been reported |
 | RS-485 | Kernel RS-485 mode, driver enable on RTS, delays in whole milliseconds |
 
 Error counters depend on the kernel driver:

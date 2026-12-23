@@ -208,14 +208,25 @@ static void caps_null_port(void)
 
 static void callback_set_null_port(void)
 {
-    pl_serial_callback_set(NULL, NULL, NULL);
+    pl_serial_callback_set(NULL, 0u, NULL, NULL);
 }
 
 static void callback_set_running(void)
 {
     (void)pl_serial_configure(&port, &config_8n1);
     (void)pl_serial_start(&port);
-    pl_serial_callback_set(&port, NULL, NULL);
+    pl_serial_callback_set(&port, 0u, NULL, NULL);
+}
+
+static void ignore_events(void *ctx, uint32_t events)
+{
+    (void)ctx;
+    (void)events;
+}
+
+static void callback_set_no_events(void)
+{
+    pl_serial_callback_set(&port, 0u, ignore_events, NULL);
 }
 
 static void stats_null_port(void)
@@ -393,6 +404,7 @@ static const struct {
     CASE(caps_null_port),
     CASE(callback_set_null_port),
     CASE(callback_set_running),
+    CASE(callback_set_no_events),
     CASE(stats_null_port),
     CASE(stats_null_stats),
     CASE(fault_null_port),

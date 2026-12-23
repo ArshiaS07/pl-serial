@@ -408,10 +408,12 @@ static void test_lines_sampling_interval(void)
     PL_CHECK(samples <= (unsigned)(ms / STEP_MS) + 1u);
     pl_serial_stop(&p.port);
 
-    /* Not sampled without a callback. */
-    pl_serial_callback_set(&p.port, NULL, NULL);
-    run(&p, &config_8n1);
+    /* Not sampled unless requested. */
+    pl_serial_callback_set(&p.port, EVENTS & ~PL_SERIAL_EVENT_LINES, record_events, &p);
     WITH_DRIVER(before = drv.samples);
+    run(&p, &config_8n1);
+    peer_write(&p, "x", 1u);
+    WAIT_FOR(event_count(&p, PL_SERIAL_EVENT_RX) == CHARACTERS + 1u);
     sleep_ms(QUIET_MS);
     WITH_DRIVER(samples = drv.samples - before);
     PL_CHECK_EQ(samples, 0);
@@ -639,7 +641,7 @@ static void test_rx_discard_in_transit(void)
     pthread_t           discarder;
     set_up_on_driver(&p);
 
-    pl_serial_callback_set(&p.port, NULL, NULL); /* no line sampling */
+    pl_serial_callback_set(&p.port, 0u, NULL, NULL); /* no line sampling */
     run(&p, &config_8n1);
     WITH_DRIVER(drv.hold = TIOCGICOUNT);
     peer_write(&p, "x", 1u);

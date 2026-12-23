@@ -195,7 +195,11 @@ static pl_serial_status_t port_init(uint8_t *dma_buffer, uint8_t *tx, size_t tx_
 
     if (status == PL_SERIAL_OK) {
         pl_serial_init(&port, &pl_serial_stm32, &backend, &buffers);
-        pl_serial_callback_set(&port, record_events, &events);
+        pl_serial_callback_set(&port,
+                               PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_RX_IDLE |
+                                   PL_SERIAL_EVENT_TX_IDLE | PL_SERIAL_EVENT_ERROR |
+                                   PL_SERIAL_EVENT_FAULT | PL_SERIAL_EVENT_LINES,
+                               record_events, &events);
     }
     return status;
 }

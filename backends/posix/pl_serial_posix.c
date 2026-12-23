@@ -232,6 +232,13 @@ static uint32_t io_pass(pl_serial_posix_t *ctx, short revents, int *error)
     return events;
 }
 
+/** Returns true if changes of the modem inputs have to be reported. */
+static bool lines_watched(const pl_serial_posix_t *ctx)
+{
+    return (ctx->port->events & PL_SERIAL_EVENT_LINES) != 0u &&
+           (ctx->caps & PL_SERIAL_CAP_LINES) != 0u;
+}
+
 /** Returns true if a modem input has changed since the last call. */
 static bool lines_changed(pl_serial_posix_t *ctx)
 {
@@ -265,9 +272,9 @@ static void *io_thread(void *arg)
 {
     pl_serial_posix_t *ctx = arg;
     pl_serial_port_t  *port = ctx->port;
-    const bool watch_lines = port->callback != NULL && (ctx->caps & PL_SERIAL_CAP_LINES) != 0u;
-    int64_t    lines_due = now_ms() + LINES_STEP_MS;
-    int        error = 0;
+    const bool         watch_lines = lines_watched(ctx);
+    int64_t            lines_due = now_ms() + LINES_STEP_MS;
+    int                error = 0;
 
     while (error == 0 && !atomic_load(&ctx->stopping)) {
         struct pollfd fds[2] = {{.fd = ctx->fd}, {.fd = ctx->wake[0], .events = POLLIN}};
@@ -440,7 +447,7 @@ static pl_serial_status_t posix_start(void *ctx_, pl_serial_port_t *port)
     if ((ctx->caps & PL_SERIAL_CAP_ERRORS) != 0u && !read_counts(ctx->fd, ctx->counted)) {
         return io_error(ctx);
     }
-    if ((ctx->caps & PL_SERIAL_CAP_LINES) != 0u && ioctl(ctx->fd, TIOCMGET, &ctx->lines) != 0) {
+    if (lines_watched(ctx) && ioctl(ctx->fd, TIOCMGET, &ctx->lines) != 0) {
         return io_error(ctx);
     }
     errno = create_thread(ctx);
