@@ -32,10 +32,18 @@ context and ring storage are provided by the caller.
 |---|---|---|---|
 | Application | consumer | producer | all functions of `pl_serial.h` |
 | Backend (interrupt or thread) | producer | consumer | notification callback |
+| Notification callback, if it reads | consumer | - | `pl_serial_rx_count()`, `pl_serial_read()` |
 
 The rings are lock-free with a single producer and a single consumer. All
 functions of a port are therefore called from one application context. No
 function blocks; blocking calls can be implemented on top of the API.
+
+The notification callback may take the role of the consumer. While the port is
+running, no other context may then read or discard received characters. This is
+the way to determine when characters arrived: the callback reads them, takes the
+time and passes both on. It runs in the backend context, so slow operations such
+as writing a file belong to another context. `pl_serial_stats()` and
+`pl_serial_fault()` may always be called in the callback.
 
 ## Port states
 

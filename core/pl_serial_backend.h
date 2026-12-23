@@ -3,9 +3,11 @@
  * @brief Backend interface of pl_serial.
  *
  * A backend is a constant function table and a context per port. All functions of the table are
- * called from the application context. Between start() and the return of stop(), the backend context
- * produces into port->rx and consumes from port->tx through the pl_ringbuf functions. With 9 data
- * bits, characters are uint16_t and must be committed and consumed as a whole.
+ * called from the application context. The callback may call rx_poll() and rx_consumed() as well,
+ * during pl_serial_backend_notify() and pl_serial_backend_fault(). Between start() and the return
+ * of stop(), the backend context produces into port->rx and consumes from port->tx through the
+ * pl_ringbuf functions. With 9 data bits, characters are uint16_t and must be committed and
+ * consumed as a whole.
  */
 #ifndef PL_SERIAL_BACKEND_H
 #define PL_SERIAL_BACKEND_H

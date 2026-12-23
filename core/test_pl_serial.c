@@ -327,6 +327,61 @@ static void test_rx_consumed(void)
     PL_CHECK_EQ(f.fake.rx_consumed, 2);
 }
 
+typedef struct {
+    pl_serial_port_t  *port;
+    uint8_t            data[8];
+    size_t             count; /* result of pl_serial_rx_count() */
+    size_t             read;
+    pl_serial_status_t fault;
+    pl_serial_stats_t  stats;
+} callback_read_t;
+
+static void read_in_callback(void *ctx, uint32_t events)
+{
+    callback_read_t *r = ctx;
+
+    (void)events;
+    r->count = pl_serial_rx_count(r->port);
+    r->read = pl_serial_read(r->port, r->data, sizeof r->data);
+    r->fault = pl_serial_fault(r->port);
+    pl_serial_stats(r->port, &r->stats);
+}
+
+/* The callback reads, also if characters are received before the start of the port is complete. */
+static void test_read_in_callback(void)
+{
+    callback_read_t r = {0};
+    fixture_t       f;
+    set_up(&f);
+
+    r.port = &f.port;
+    pl_serial_callback_set(&f.port, PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_FAULT, read_in_callback,
+                           &r);
+    f.fake.held[0] = 0x4342u;
+    f.fake.held_bytes = 2u;
+    f.fake.start_events = PL_SERIAL_EVENT_RX;
+    PL_CHECK_EQ(pl_serial_start(&f.port), PL_SERIAL_OK);
+    PL_CHECK_EQ(r.count, 2);
+    PL_CHECK_EQ(r.read, 2);
+    PL_CHECK_EQ(r.data[0], 0x42);
+    PL_CHECK_EQ(r.data[1], 0x43);
+    PL_CHECK_EQ(f.fake.rx_consumed, 1);
+
+    PL_CHECK(pl_ringbuf_put(&f.port.rx, 7u));
+    pl_serial_backend_count(&f.port, PL_SERIAL_COUNT_OVERRUN, 1u);
+    pl_serial_backend_fault(&f.port);
+    PL_CHECK_EQ(r.read, 1);
+    PL_CHECK_EQ(r.data[0], 7);
+    PL_CHECK_EQ(r.fault, PL_SERIAL_ERR_IO);
+    PL_CHECK_EQ(r.stats.count[PL_SERIAL_COUNT_OVERRUN], 1);
+
+    /* A start that fails after an event. */
+    pl_serial_stop(&f.port);
+    f.fake.start_result = PL_SERIAL_ERR_IO;
+    PL_CHECK_EQ(pl_serial_start(&f.port), PL_SERIAL_ERR_IO);
+    PL_CHECK(!pl_serial_running(&f.port));
+}
+
 /* Functions that are not applicable to a backend. */
 static void test_rx_functions_null(void)
 {
@@ -837,6 +892,7 @@ int main(void)
     test_read();
     test_rx_poll();
     test_rx_consumed();
+    test_read_in_callback();
     test_rx_functions_null();
     test_9_bit_characters();
     test_tx_idle();

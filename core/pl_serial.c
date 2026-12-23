@@ -179,9 +179,14 @@ pl_serial_status_t pl_serial_start(pl_serial_port_t *port)
     }
     atomic_store_explicit(&port->faulted, false, memory_order_relaxed);
     rings_reset(port);
+
+    /* Set first: the callback may be called, and may read, before start() returns. */
+    port->running = true;
     const pl_serial_status_t status = port->backend->start(port->backend_ctx, port);
 
-    port->running = status == PL_SERIAL_OK;
+    if (status != PL_SERIAL_OK) {
+        port->running = false;
+    }
     return status;
 }
 

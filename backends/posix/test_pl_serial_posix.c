@@ -471,6 +471,65 @@ static void test_stop_with_input(void)
     tear_down(&p);
 }
 
+typedef struct {
+    pl_serial_port_t *port;
+    uint8_t           next;  /* expected character */
+    unsigned          wrong; /* characters that differ */
+    atomic_uint       received;
+} callback_reader_t;
+
+/* Reads all characters and compares them with a counting sequence. */
+static void check_sequence(void *ctx, uint32_t events)
+{
+    callback_reader_t *r = ctx;
+    uint8_t            block[16];
+    size_t             n = pl_serial_rx_count(r->port);
+
+    (void)events;
+    while (n != 0u) {
+        n = pl_serial_read(r->port, block, sizeof block);
+        for (size_t i = 0; i < n; ++i) {
+            r->wrong += block[i] != r->next ? 1u : 0u;
+            ++r->next;
+        }
+        (void)atomic_fetch_add(&r->received, (unsigned)n);
+    }
+}
+
+/*
+ * The callback is the only reader from the start of the port to its end. The first characters arrive
+ * during the start, the last ones during the stop, and those are read afterwards.
+ */
+static void test_read_in_callback(void)
+{
+    enum { ROUNDS = 100, PIECE = 20, PIECES = 10 };
+
+    for (unsigned round = 0; round < ROUNDS; ++round) {
+        static posix_port_t p;
+        callback_reader_t   r = {.port = &p.port};
+        uint8_t             piece[PIECE];
+        uint8_t             next = 0u;
+        set_up(&p);
+
+        pl_serial_callback_set(&p.port, PL_SERIAL_EVENT_RX, check_sequence, &r);
+        run(&p, &config_8n1);
+        for (unsigned i = 0; i <= PIECES; ++i) {
+            if (i == PIECES) {
+                WAIT_FOR(atomic_load(&r.received) == PIECES * PIECE);
+            }
+            for (size_t k = 0; k < PIECE; ++k) {
+                piece[k] = next++;
+            }
+            peer_write(&p, piece, sizeof piece);
+        }
+        pl_serial_stop(&p.port);
+        check_sequence(&r, 0u);
+        PL_CHECK_EQ(r.wrong, 0);
+        PL_CHECK(atomic_load(&r.received) >= PIECES * PIECE);
+        tear_down(&p);
+    }
+}
+
 static void test_full_duplex(void)
 {
     enum { TOTAL = 200000, BLOCK = 64 };
@@ -544,6 +603,7 @@ int main(void)
     test_rx_full();
     test_rx_full_flow_control();
     test_stop_with_input();
+    test_read_in_callback();
     test_full_duplex();
     return PL_CHECK_RESULT();
 }

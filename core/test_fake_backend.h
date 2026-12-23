@@ -20,6 +20,7 @@ typedef struct {
     unsigned           configure_calls;
     pl_serial_config_t config;       /* last argument of configure() */
     pl_serial_status_t start_result; /* result of start() */
+    uint32_t           start_events; /* reported before start() returns */
     unsigned           start_calls;
     unsigned           stop_calls;
     pl_serial_port_t  *port; /* argument of start() */

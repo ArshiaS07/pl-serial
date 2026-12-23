@@ -13,8 +13,9 @@
  *   pl_serial_start()       running
  *   pl_serial_stop()        stopped, configured
  *
- * All functions of a port are called from one context, the main loop or a single thread. Pointer
- * arguments and the required port state are checked by assertions.
+ * All functions of a port are called from one context, the main loop or a single thread. The
+ * exception is reading in the callback, see pl_serial_callback_t. Pointer arguments and the required
+ * port state are checked by assertions.
  */
 #ifndef PL_SERIAL_H
 #define PL_SERIAL_H
@@ -155,7 +156,17 @@ typedef struct {
  * @brief Notification callback.
  *
  * Called from the backend context, which may be an interrupt handler. The callback must return
- * promptly and must not call any function of the port.
+ * promptly. It may call the following functions of the port and no others:
+ *
+ *   pl_serial_rx_count()   only if no other context calls these functions or pl_serial_rx_discard()
+ *   pl_serial_read()       while the port is running
+ *   pl_serial_stats()
+ *   pl_serial_fault()
+ *
+ * Reading in the callback allows received characters to be assigned a time of arrival: the time is
+ * taken after the read, as the read may include characters that arrived during the callback. For
+ * the same reason, a later PL_SERIAL_EVENT_RX may find no characters. Characters received during
+ * pl_serial_stop() are not reported and can be read after it has returned.
  *
  * @param ctx     Context pointer passed to pl_serial_callback_set().
  * @param events  Combination of PL_SERIAL_EVENT_ bits.
@@ -285,6 +296,9 @@ pl_serial_status_t pl_serial_start(pl_serial_port_t *port);
  * The backend does not access the port after this function returns. Received characters remain
  * available to pl_serial_read(). Queued characters are discarded; to transmit them, wait for
  * pl_serial_tx_idle() before the call.
+ *
+ * The function waits for the end of a callback that is being executed. It must therefore not be
+ * called with a lock held that the callback uses.
  *
  * @param port  Running port.
  */

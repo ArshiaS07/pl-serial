@@ -26,6 +26,9 @@ static pl_serial_status_t fake_start(void *ctx, pl_serial_port_t *port)
 
     ++fake->start_calls;
     fake->port = port;
+    if (fake->start_events != 0u) {
+        pl_serial_backend_notify(port, fake->start_events);
+    }
     return fake->start_result;
 }
 
