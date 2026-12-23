@@ -29,6 +29,7 @@ static void set_up_unconfigured(fixture_t *f)
     };
 
     memset(&f->fake, 0, sizeof f->fake);
+    memset(&f->port, 0xA5, sizeof f->port); /* all fields must be initialized */
     pl_serial_init(&f->port, &fake_backend, &f->fake, &buffers);
 }
 

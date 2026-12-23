@@ -31,6 +31,7 @@ void pl_serial_init(pl_serial_port_t *port, const pl_serial_backend_t *backend, 
     port->rs485_line = 0u;
     port->running = false;
     port->break_active = false;
+    port->events = 0u;
     port->callback = NULL;
     port->callback_ctx = NULL;
     for (size_t i = 0; i < PL_SERIAL_COUNTS; ++i) {
