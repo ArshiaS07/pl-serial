@@ -10,6 +10,7 @@
 #include "bench_protocol.h"
 #include "main.h"
 #include "pl_serial.h"
+#include "pl_serial_backend.h"
 #include "pl_serial_stm32.h"
 #include "usart.h"
 
@@ -174,6 +175,20 @@ void bench_uart_irq_handler(void)
     pl_serial_stm32_irq_handler(&backend);
 }
 
+/* Initializes the port with a function table, pl_serial_stm32 or a modified copy of it. */
+static void port_attach(const pl_serial_backend_t *table, uint8_t *tx, size_t tx_size)
+{
+    const pl_serial_buffers_t buffers = {
+        .rx = rx_ring, .rx_size = sizeof rx_ring, .tx = tx, .tx_size = tx_size};
+
+    pl_serial_init(&port, table, &backend, &buffers);
+    pl_serial_callback_set(&port,
+                           PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_RX_IDLE | PL_SERIAL_EVENT_TX_IDLE |
+                               PL_SERIAL_EVENT_ERROR | PL_SERIAL_EVENT_FAULT |
+                               PL_SERIAL_EVENT_LINES,
+                           record_events, &events);
+}
+
 /* Initializes the port with the given DMA buffer and transmit ring. */
 static pl_serial_status_t port_init(uint8_t *dma_buffer, uint8_t *tx, size_t tx_size)
 {
@@ -189,17 +204,10 @@ static pl_serial_status_t port_init(uint8_t *dma_buffer, uint8_t *tx, size_t tx_
         .ri = {SERIAL_RI_GPIO_Port, SERIAL_RI_Pin},
         .de = {SERIAL_DE_GPIO_Port, SERIAL_DE_Pin},
     };
-    const pl_serial_buffers_t buffers = {
-        .rx = rx_ring, .rx_size = sizeof rx_ring, .tx = tx, .tx_size = tx_size};
     const pl_serial_status_t status = pl_serial_stm32_init(&backend, &hw);
 
     if (status == PL_SERIAL_OK) {
-        pl_serial_init(&port, &pl_serial_stm32, &backend, &buffers);
-        pl_serial_callback_set(&port,
-                               PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_RX_IDLE |
-                                   PL_SERIAL_EVENT_TX_IDLE | PL_SERIAL_EVENT_ERROR |
-                                   PL_SERIAL_EVENT_FAULT | PL_SERIAL_EVENT_LINES,
-                               record_events, &events);
+        port_attach(&pl_serial_stm32, tx, tx_size);
     }
     return status;
 }
@@ -1457,6 +1465,48 @@ static uint32_t test_rs485(bench_report_t *report)
     return 0u;
 }
 
+/* Delays the start of a transmission as an interrupt of the application would. */
+static void delayed_tx_start(void *ctx)
+{
+    wait_us(1000u); /* longer than the transmission of the queued characters */
+    pl_serial_stm32.tx_start(ctx);
+}
+
+/*
+ * The second character is queued during the transmission of the first one. The interrupt handler
+ * transmits it before the delayed start, which finds an empty ring.
+ */
+static uint32_t test_delayed_write(bench_report_t *report)
+{
+    static struct pl_serial_backend delayed;
+    const pl_serial_rs485_t         rs485 = {.enabled = true, .receive_own = true};
+    uint8_t                         data[3] = {0};
+    (void)report;
+
+    port_stop();
+    delayed = pl_serial_stm32;
+    delayed.tx_start = delayed_tx_start;
+    port_attach(&delayed, tx_ring, sizeof tx_ring);
+    EXPECT(pl_serial_rs485_set(&port, &rs485) == PL_SERIAL_OK);
+    EXPECT(port_run_loopback(&control) == PL_SERIAL_OK);
+    EXPECT(pl_serial_write_all(&port, "A", 1u));
+    EXPECT(pl_serial_write_all(&port, "B", 1u));
+    EXPECT(pl_serial_rx_count(&port) == 2u); /* the condition has occurred */
+    EXPECT(event_count(PL_SERIAL_EVENT_TX_IDLE) == 1u);
+    EXPECT(pl_serial_tx_idle(&port));
+    EXPECT(!driver_enabled());
+    EXPECT(pl_serial_write_all(&port, "C", 1u));
+    EXPECT(driver_enabled());
+    EXPECT(wait_rx(3u, 10u));
+    EXPECT(wait_tx_idle(10u));
+    EXPECT(!driver_enabled());
+    EXPECT(event_count(PL_SERIAL_EVENT_TX_IDLE) == 2u);
+    EXPECT(pl_serial_read(&port, data, sizeof data) == sizeof data);
+    EXPECT(memcmp(data, "ABC", sizeof data) == 0);
+    EXPECT(no_errors());
+    return 0u;
+}
+
 static uint32_t test_fault(bench_report_t *report)
 {
     (void)report;
@@ -1583,13 +1633,14 @@ static void control_run(void)
 void bench_target_run(void)
 {
     static const self_test_t self_tests[] = {
-        [BENCH_TEST_CONFIG] = test_config,     [BENCH_TEST_QUIET] = test_quiet,
-        [BENCH_TEST_LOOPBACK] = test_loopback, [BENCH_TEST_FULL] = test_full_9_bits,
-        [BENCH_TEST_POLL] = test_poll,         [BENCH_TEST_PREEMPT] = test_preemption,
-        [BENCH_TEST_FLAGS] = test_flags,       [BENCH_TEST_DISCARD] = test_discard,
-        [BENCH_TEST_RESTART] = test_restart,   [BENCH_TEST_TX_IDLE] = test_tx_idle,
-        [BENCH_TEST_LINES] = test_lines,       [BENCH_TEST_FLOW] = test_flow,
-        [BENCH_TEST_RS485] = test_rs485,       [BENCH_TEST_FAULT] = test_fault,
+        [BENCH_TEST_CONFIG] = test_config,       [BENCH_TEST_QUIET] = test_quiet,
+        [BENCH_TEST_LOOPBACK] = test_loopback,   [BENCH_TEST_FULL] = test_full_9_bits,
+        [BENCH_TEST_POLL] = test_poll,           [BENCH_TEST_PREEMPT] = test_preemption,
+        [BENCH_TEST_FLAGS] = test_flags,         [BENCH_TEST_DISCARD] = test_discard,
+        [BENCH_TEST_RESTART] = test_restart,     [BENCH_TEST_TX_IDLE] = test_tx_idle,
+        [BENCH_TEST_LINES] = test_lines,         [BENCH_TEST_FLOW] = test_flow,
+        [BENCH_TEST_RS485] = test_rs485,         [BENCH_TEST_FAULT] = test_fault,
+        [BENCH_TEST_DELAY] = test_delayed_write,
     };
     static bench_request_t request;
     static bench_report_t  report;

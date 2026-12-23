@@ -34,7 +34,8 @@ struct pl_serial_backend {
 
     /**
      * Starts transmission of port->tx if the transmitter is idle. The check and the start must be
-     * atomic with respect to the backend context.
+     * atomic with respect to the backend context. port->tx is empty if the backend context has
+     * transmitted the characters since they were written.
      */
     void (*tx_start)(void *ctx);
 

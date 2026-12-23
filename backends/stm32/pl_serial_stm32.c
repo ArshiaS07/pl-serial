@@ -591,8 +591,12 @@ static void stm32_tx_start(void *ctx_)
     pl_serial_stm32_t *ctx = ctx_;
     const uint32_t     primask = irq_disable();
 
-    /* A fault may have occurred since the core has accepted the characters. */
-    if (!ctx->tx_active && pl_serial_fault(ctx->port) == PL_SERIAL_OK) {
+    /*
+     * Since the core has accepted the characters, a fault may have occurred, or the interrupt
+     * handler may have transmitted them at the end of the previous transfer.
+     */
+    if (!ctx->tx_active && pl_ringbuf_count(&ctx->port->tx) != 0u &&
+        pl_serial_fault(ctx->port) == PL_SERIAL_OK) {
         ctx->tx_active = true;
         rs485_drive(ctx, true);
         (void)tx_dma_start(ctx);

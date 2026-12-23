@@ -716,6 +716,7 @@ int main(int argc, char **argv)
     self_test("target: receive flow control", BENCH_TEST_FLOW);
     self_test("target: RS-485", BENCH_TEST_RS485);
     self_test("target: faults", BENCH_TEST_FAULT);
+    self_test("target: delayed write", BENCH_TEST_DELAY);
 
     static const struct {
         const char *name;

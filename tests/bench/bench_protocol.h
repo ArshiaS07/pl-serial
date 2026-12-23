@@ -29,7 +29,7 @@ enum {
     BENCH_START_MS = 2000, /* end of a run without any reception */
     BENCH_RX_RING = 1024,  /* receive ring of the target */
     BENCH_RX_BUFFER = 256, /* DMA buffer of the target */
-    BENCH_VERSION = 3,     /* incremented with every change of the protocol */
+    BENCH_VERSION = 4,     /* incremented with every change of the protocol */
 };
 
 #define BENCH_MAGIC 0x48434E42u /* "BNCH" */
@@ -51,6 +51,7 @@ typedef enum {
     BENCH_TEST_FLOW,     /* receive flow control by RTS */
     BENCH_TEST_RS485,    /* driver enable and receiver control */
     BENCH_TEST_FAULT,    /* fault detection and recovery */
+    BENCH_TEST_DELAY,    /* transmission ends before pl_serial_write() returns */
 } bench_command_t;
 
 /* Flags of BENCH_RUN. */
