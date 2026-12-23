@@ -242,6 +242,13 @@ static void rx_notify(pl_serial_stm32_t *ctx)
 static bool rx_start(pl_serial_stm32_t *ctx)
 {
     ctx->rx_position = 0u;
+    /*
+     * A peer that transmits before the start causes an overrun, because the data register is not
+     * read. The HAL clears the flag as well, but an overrun between its reads of the status and the
+     * data register leaves an interrupt pending without a flag, which would be counted as an error.
+     * After this read, the next overrun is at least one character time away.
+     */
+    __HAL_UART_CLEAR_OREFLAG(ctx->huart);
     if (HAL_UARTEx_ReceiveToIdle_DMA(ctx->huart, ctx->rx_buffer, ctx->rx_length) != HAL_OK) {
         return false;
     }
