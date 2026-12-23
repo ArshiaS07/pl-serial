@@ -168,6 +168,12 @@ typedef struct {
  * the same reason, a later PL_SERIAL_EVENT_RX may find no characters. Characters received during
  * pl_serial_stop() are not reported and can be read after it has returned.
  *
+ * The callback reads the number of characters returned by a single call of pl_serial_rx_count(). A
+ * loop that reads until no characters are left may not end while the peer transmits, because
+ * characters that arrive in the meantime are added. They are reported by a further event.
+ * Characters that the callback leaves for another reason are not reported before further ones
+ * arrive, which a peer paused by receive flow control does not transmit.
+ *
  * @param ctx     Context pointer passed to pl_serial_callback_set().
  * @param events  Combination of PL_SERIAL_EVENT_ bits.
  */
