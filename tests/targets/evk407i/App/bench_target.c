@@ -1642,6 +1642,36 @@ static uint32_t test_delayed_write(bench_report_t *report)
     return 0u;
 }
 
+/*
+ * The second discard follows while the last characters leave the UART. The driver remains enabled
+ * until the end of the last stop bit.
+ */
+static uint32_t test_discard_twice(bench_report_t *report)
+{
+    const pl_serial_config_t slow = {.baud = 9600u, .data_bits = 8u};
+    const pl_serial_rs485_t  rs485 = {.enabled = true, .receive_own = true};
+    (void)report;
+
+    port_stop();
+    EXPECT(pl_serial_rs485_set(&port, &rs485) == PL_SERIAL_OK);
+    EXPECT(port_run_loopback(&slow) == PL_SERIAL_OK);
+    EXPECT(pl_serial_write_all(&port, "ABCD", 4u));
+    while (__HAL_DMA_GET_COUNTER(huart3.hdmatx) != 0u) {
+    }
+    pl_serial_tx_discard(&port);
+    EXPECT(!pl_serial_tx_idle(&port));
+    pl_serial_tx_discard(&port);
+    EXPECT(!pl_serial_tx_idle(&port));
+    EXPECT(driver_enabled());
+    EXPECT(wait_tx_idle(10u));
+    EXPECT(READ_BIT(huart3.Instance->SR, USART_SR_TC) != 0u);
+    EXPECT(!driver_enabled());
+    EXPECT(event_count(PL_SERIAL_EVENT_TX_IDLE) == 1u);
+    EXPECT(wait_rx(4u, 10u));
+    EXPECT(no_errors());
+    return 0u;
+}
+
 static uint32_t test_fault(bench_report_t *report)
 {
     (void)report;
@@ -2046,14 +2076,23 @@ static void control_run(void)
 void bench_target_run(void)
 {
     static const self_test_t self_tests[] = {
-        [BENCH_TEST_CONFIG] = test_config,       [BENCH_TEST_QUIET] = test_quiet,
-        [BENCH_TEST_LOOPBACK] = test_loopback,   [BENCH_TEST_FULL] = test_full_9_bits,
-        [BENCH_TEST_POLL] = test_poll,           [BENCH_TEST_PREEMPT] = test_preemption,
-        [BENCH_TEST_FLAGS] = test_flags,         [BENCH_TEST_DISCARD] = test_discard,
-        [BENCH_TEST_RESTART] = test_restart,     [BENCH_TEST_TX_IDLE] = test_tx_idle,
-        [BENCH_TEST_LINES] = test_lines,         [BENCH_TEST_FLOW] = test_flow,
-        [BENCH_TEST_RS485] = test_rs485,         [BENCH_TEST_FAULT] = test_fault,
-        [BENCH_TEST_DELAY] = test_delayed_write, [BENCH_TEST_CALLBACK] = test_callback,
+        [BENCH_TEST_CONFIG] = test_config,
+        [BENCH_TEST_QUIET] = test_quiet,
+        [BENCH_TEST_LOOPBACK] = test_loopback,
+        [BENCH_TEST_FULL] = test_full_9_bits,
+        [BENCH_TEST_POLL] = test_poll,
+        [BENCH_TEST_PREEMPT] = test_preemption,
+        [BENCH_TEST_FLAGS] = test_flags,
+        [BENCH_TEST_DISCARD] = test_discard,
+        [BENCH_TEST_RESTART] = test_restart,
+        [BENCH_TEST_TX_IDLE] = test_tx_idle,
+        [BENCH_TEST_LINES] = test_lines,
+        [BENCH_TEST_FLOW] = test_flow,
+        [BENCH_TEST_RS485] = test_rs485,
+        [BENCH_TEST_FAULT] = test_fault,
+        [BENCH_TEST_DISCARDS] = test_discard_twice,
+        [BENCH_TEST_DELAY] = test_delayed_write,
+        [BENCH_TEST_CALLBACK] = test_callback,
     };
     static bench_request_t request;
     static bench_report_t  report;
@@ -2084,6 +2123,9 @@ void bench_target_run(void)
             control_run();
         } else if (request.command < sizeof self_tests / sizeof self_tests[0]) {
             report.failed_line = self_tests[request.command](&report);
+            /* After a failure, the UART may hold two characters of a slow configuration. */
+            port_stop();
+            HAL_Delay(5u);
             control_run();
             send_report(&report);
         }

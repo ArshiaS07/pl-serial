@@ -746,6 +746,7 @@ int main(int argc, char **argv)
     self_test("target: faults", BENCH_TEST_FAULT);
     self_test("target: delayed write", BENCH_TEST_DELAY);
     self_test("target: reading in the callback", BENCH_TEST_CALLBACK);
+    self_test("target: transmit discard, twice", BENCH_TEST_DISCARDS);
 
     static const struct {
         const char *name;

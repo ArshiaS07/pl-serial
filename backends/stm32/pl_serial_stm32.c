@@ -669,7 +669,9 @@ static void stm32_tx_discard(void *ctx_)
     primask = irq_disable();
     pl_serial_backend_tx_clear(ctx->port);
     if (ctx->tx_aborting) {
-        const bool sent = __HAL_DMA_GET_COUNTER(ctx->huart->hdmatx) != ctx->tx_length;
+        /* A length of 0: an earlier discard waits for the end of the last character. */
+        const bool sent =
+            ctx->tx_length == 0u || __HAL_DMA_GET_COUNTER(ctx->huart->hdmatx) != ctx->tx_length;
 
         ctx->tx_aborting = false;
         ctx->tx_length = 0u;
