@@ -23,7 +23,7 @@ typedef struct {
     unsigned           start_calls;
     unsigned           stop_calls;
     pl_serial_port_t  *port; /* argument of start() */
-    unsigned           tx_kicks;
+    unsigned           tx_starts;
     bool               in_flight; /* inverse result of tx_idle() */
     uint16_t           held[4];   /* characters committed by the next rx_poll() */
     size_t             held_bytes;

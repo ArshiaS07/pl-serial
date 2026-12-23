@@ -255,7 +255,7 @@ static void *io_thread(void *arg)
 {
     pl_serial_posix_t *ctx = arg;
     pl_serial_port_t  *port = ctx->port;
-    const bool watch_lines = port->notify != NULL && (ctx->caps & PL_SERIAL_CAP_LINES) != 0u;
+    const bool watch_lines = port->callback != NULL && (ctx->caps & PL_SERIAL_CAP_LINES) != 0u;
     int        error = 0;
 
     while (error == 0 && !atomic_load(&ctx->stopping)) {
@@ -447,7 +447,7 @@ static void posix_stop(void *ctx_)
     (void)ioctl(ctx->fd, TIOCCBRK); /* no effect without a break */
 }
 
-static void posix_tx_kick(void *ctx)
+static void posix_tx_start(void *ctx)
 {
     wake(ctx);
 }
@@ -463,7 +463,7 @@ static void posix_tx_discard(void *ctx_)
 
     (void)pthread_mutex_lock(&ctx->lock);
     if (pl_ringbuf_count(&ctx->port->tx) != 0u) {
-        pl_serial_backend_tx_drop(ctx->port);
+        pl_serial_backend_tx_clear(ctx->port);
         ctx->tx_active = true; /* triggers PL_SERIAL_EVENT_TX_IDLE */
     }
     (void)pthread_mutex_unlock(&ctx->lock);
@@ -592,7 +592,7 @@ const pl_serial_backend_t pl_serial_posix = {
     .configure = posix_configure,
     .start = posix_start,
     .stop = posix_stop,
-    .tx_kick = posix_tx_kick,
+    .tx_start = posix_tx_start,
     .tx_idle = posix_tx_idle,
     .rx_poll = NULL, /* characters are committed by the I/O thread */
     .tx_discard = posix_tx_discard,

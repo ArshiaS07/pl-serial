@@ -36,11 +36,11 @@ static void fake_stop(void *ctx)
     ++fake->stop_calls;
 }
 
-static void fake_tx_kick(void *ctx)
+static void fake_tx_start(void *ctx)
 {
     fake_backend_t *fake = ctx;
 
-    ++fake->tx_kicks;
+    ++fake->tx_starts;
 }
 
 static bool fake_tx_idle(void *ctx)
@@ -118,7 +118,7 @@ static void fake_tx_discard(void *ctx)
     fake_backend_t *fake = ctx;
 
     ++fake->tx_discards;
-    pl_serial_backend_tx_drop(fake->port);
+    pl_serial_backend_tx_clear(fake->port);
 }
 
 static void fake_rx_discard(void *ctx)
@@ -133,7 +133,7 @@ const pl_serial_backend_t fake_backend = {
     .configure = fake_configure,
     .start = fake_start,
     .stop = fake_stop,
-    .tx_kick = fake_tx_kick,
+    .tx_start = fake_tx_start,
     .tx_idle = fake_tx_idle,
     .rx_poll = fake_rx_poll,
     .rx_consumed = fake_rx_consumed,

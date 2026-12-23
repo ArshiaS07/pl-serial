@@ -39,7 +39,7 @@ int main()
     std::uint32_t            events = 0;
 
     pl_serial_init(&port, &fake_backend, &fake, &buffers);
-    pl_serial_notify_set(&port, record_events, &events);
+    pl_serial_callback_set(&port, record_events, &events);
     PL_CHECK_EQ(pl_serial_configure(&port, &config), PL_SERIAL_OK);
     PL_CHECK_EQ(fake.config.flow_tx, PL_SERIAL_FLOW_RTS_CTS);
     PL_CHECK_EQ(pl_serial_start(&port), PL_SERIAL_OK);

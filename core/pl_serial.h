@@ -157,10 +157,10 @@ typedef struct {
  * Called from the backend context, which may be an interrupt handler. The callback must return
  * promptly and must not call any function of the port.
  *
- * @param ctx     Context pointer passed to pl_serial_notify_set().
+ * @param ctx     Context pointer passed to pl_serial_callback_set().
  * @param events  Combination of PL_SERIAL_EVENT_ bits.
  */
-typedef void (*pl_serial_notify_fn)(void *ctx, uint32_t events);
+typedef void (*pl_serial_callback_t)(void *ctx, uint32_t events);
 
 /** @brief Backend interface, defined in pl_serial_backend.h. */
 typedef struct pl_serial_backend pl_serial_backend_t;
@@ -191,8 +191,8 @@ typedef struct {
     uint32_t                   rs485_line; /**< Output controlled by RS-485. */
     bool                       running;
     bool                       break_active;
-    pl_serial_notify_fn        notify;
-    void                      *notify_ctx;
+    pl_serial_callback_t       callback;
+    void                      *callback_ctx;
     PL_ATOMIC(uint16_t) counts[PL_SERIAL_COUNTS]; /**< Written by the backend while running. */
     PL_ATOMIC(bool) faulted;                      /**< Set by the backend, cleared at start. */
 } pl_serial_port_t;
@@ -254,11 +254,11 @@ uint32_t pl_serial_caps(const pl_serial_port_t *port);
 /**
  * @brief Sets the notification callback of a stopped port.
  *
- * @param port  Stopped port.
- * @param fn    Callback, or NULL to disable notifications.
- * @param ctx   Context pointer passed to the callback.
+ * @param port      Stopped port.
+ * @param callback  Callback, or NULL to disable notifications.
+ * @param ctx       Context pointer passed to the callback.
  */
-void pl_serial_notify_set(pl_serial_port_t *port, pl_serial_notify_fn fn, void *ctx);
+void pl_serial_callback_set(pl_serial_port_t *port, pl_serial_callback_t callback, void *ctx);
 
 /**
  * @brief Starts a configured port.

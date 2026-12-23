@@ -34,7 +34,7 @@ struct pl_serial_backend {
      * Starts transmission of port->tx if the transmitter is idle. The check and the start must be
      * atomic with respect to the backend context.
      */
-    void (*tx_kick)(void *ctx);
+    void (*tx_start)(void *ctx);
 
     /** Returns true if all characters consumed from port->tx have left the line. */
     bool (*tx_idle)(void *ctx);
@@ -52,7 +52,7 @@ struct pl_serial_backend {
     void (*rx_consumed)(void *ctx);
 
     /**
-     * Clears port->tx with pl_serial_backend_tx_drop() and aborts the active transfer if possible.
+     * Clears port->tx with pl_serial_backend_tx_clear() and aborts the active transfer if possible.
      * Must be safe against the backend context. PL_SERIAL_EVENT_TX_IDLE is reported once the
      * transmitter is idle.
      */
@@ -105,7 +105,7 @@ void pl_serial_backend_count(pl_serial_port_t *port, pl_serial_count_t kind, uin
  *
  * @param port  Port instance.
  */
-void pl_serial_backend_tx_drop(pl_serial_port_t *port);
+void pl_serial_backend_tx_clear(pl_serial_port_t *port);
 
 /**
  * @brief Reports events to the application. Backend context only.

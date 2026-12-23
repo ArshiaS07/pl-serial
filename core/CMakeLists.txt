@@ -21,7 +21,7 @@ if(PL_SERIAL_BUILD_TESTS)
               start_running stop_null_port stop_stopped running_null_port write_null_port
               write_stopped write_null_src write_all_null_port write_all_stopped read_null_port
               read_null_dst rx_count_null_port tx_space_null_port tx_idle_null_port
-              tx_idle_stopped caps_null_port notify_set_null_port notify_set_running
+              tx_idle_stopped caps_null_port callback_set_null_port callback_set_running
               stats_null_port stats_null_stats fault_null_port count_null_port
               count_kind_out_of_range notify_null_port backend_fault_null_port
               lines_available_null_port lines_get_null_port lines_get_null_lines

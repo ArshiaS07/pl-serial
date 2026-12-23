@@ -206,16 +206,16 @@ static void caps_null_port(void)
     (void)pl_serial_caps(NULL);
 }
 
-static void notify_set_null_port(void)
+static void callback_set_null_port(void)
 {
-    pl_serial_notify_set(NULL, NULL, NULL);
+    pl_serial_callback_set(NULL, NULL, NULL);
 }
 
-static void notify_set_running(void)
+static void callback_set_running(void)
 {
     (void)pl_serial_configure(&port, &config_8n1);
     (void)pl_serial_start(&port);
-    pl_serial_notify_set(&port, NULL, NULL);
+    pl_serial_callback_set(&port, NULL, NULL);
 }
 
 static void stats_null_port(void)
@@ -335,7 +335,7 @@ static void tx_discard_stopped(void)
 
 static void tx_drop_null_port(void)
 {
-    pl_serial_backend_tx_drop(NULL);
+    pl_serial_backend_tx_clear(NULL);
 }
 
 static void stop_null_port(void)
@@ -391,8 +391,8 @@ static const struct {
     CASE(tx_idle_null_port),
     CASE(tx_idle_stopped),
     CASE(caps_null_port),
-    CASE(notify_set_null_port),
-    CASE(notify_set_running),
+    CASE(callback_set_null_port),
+    CASE(callback_set_running),
     CASE(stats_null_port),
     CASE(stats_null_stats),
     CASE(fault_null_port),

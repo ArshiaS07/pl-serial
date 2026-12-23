@@ -562,7 +562,7 @@ static void test_rx_discard_in_transit(void)
     unsigned            held = 0u;
     set_up_on_driver(&p);
 
-    pl_serial_notify_set(&p.port, NULL, NULL); /* no line sampling */
+    pl_serial_callback_set(&p.port, NULL, NULL); /* no line sampling */
     run(&p, &config_8n1);
     WITH_DRIVER(drv.hold_counts = true);
     peer_write(&p, "x", 1u);

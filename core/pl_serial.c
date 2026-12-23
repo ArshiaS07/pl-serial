@@ -31,8 +31,8 @@ void pl_serial_init(pl_serial_port_t *port, const pl_serial_backend_t *backend, 
     port->rs485_line = 0u;
     port->running = false;
     port->break_active = false;
-    port->notify = NULL;
-    port->notify_ctx = NULL;
+    port->callback = NULL;
+    port->callback_ctx = NULL;
     for (size_t i = 0; i < PL_SERIAL_COUNTS; ++i) {
         atomic_init(&port->counts[i], 0u);
     }
@@ -154,13 +154,13 @@ uint32_t pl_serial_caps(const pl_serial_port_t *port)
     return port->backend->caps(port->backend_ctx);
 }
 
-void pl_serial_notify_set(pl_serial_port_t *port, pl_serial_notify_fn fn, void *ctx)
+void pl_serial_callback_set(pl_serial_port_t *port, pl_serial_callback_t callback, void *ctx)
 {
     assert(port != NULL);
     assert(!port->running);
 
-    port->notify = fn;
-    port->notify_ctx = ctx;
+    port->callback = callback;
+    port->callback_ctx = ctx;
 }
 
 pl_serial_status_t pl_serial_start(pl_serial_port_t *port)
@@ -228,7 +228,7 @@ size_t pl_serial_write(pl_serial_port_t *port, const void *src, size_t count)
     const size_t n = pl_ringbuf_write(&port->tx, src, to_bytes(port, count));
 
     if (n != 0u) {
-        port->backend->tx_kick(port->backend_ctx);
+        port->backend->tx_start(port->backend_ctx);
     }
     return to_chars(port, n);
 }
@@ -244,7 +244,7 @@ bool pl_serial_write_all(pl_serial_port_t *port, const void *src, size_t count)
     if (tx_blocked(port) || !pl_ringbuf_write_all(&port->tx, src, to_bytes(port, count))) {
         return false;
     }
-    port->backend->tx_kick(port->backend_ctx);
+    port->backend->tx_start(port->backend_ctx);
     return true;
 }
 
@@ -329,7 +329,7 @@ void pl_serial_tx_discard(pl_serial_port_t *port)
     assert(pl_ringbuf_count(&port->tx) == 0u);
 }
 
-void pl_serial_backend_tx_drop(pl_serial_port_t *port)
+void pl_serial_backend_tx_clear(pl_serial_port_t *port)
 {
     assert(port != NULL);
 
@@ -446,8 +446,8 @@ void pl_serial_backend_notify(pl_serial_port_t *port, uint32_t events)
 {
     assert(port != NULL);
 
-    if (port->notify != NULL) {
-        port->notify(port->notify_ctx, events);
+    if (port->callback != NULL) {
+        port->callback(port->callback_ctx, events);
     }
 }
 

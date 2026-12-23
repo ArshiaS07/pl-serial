@@ -110,7 +110,7 @@ static void loop_stop(void *ctx)
     (void)pthread_join(loop->thread, NULL);
 }
 
-static void loop_tx_kick(void *ctx)
+static void loop_tx_start(void *ctx)
 {
     (void)ctx; /* the thread polls the ring */
 }
@@ -126,7 +126,7 @@ static void loop_tx_discard(void *ctx)
     loop_t *loop = ctx;
 
     (void)pthread_mutex_lock(&loop->lock);
-    pl_serial_backend_tx_drop(loop->port);
+    pl_serial_backend_tx_clear(loop->port);
     (void)pthread_mutex_unlock(&loop->lock);
 }
 
@@ -135,7 +135,7 @@ static const pl_serial_backend_t loop_backend = {
     .configure = loop_configure,
     .start = loop_start,
     .stop = loop_stop,
-    .tx_kick = loop_tx_kick,
+    .tx_start = loop_tx_start,
     .tx_idle = loop_tx_idle,
     .tx_discard = loop_tx_discard,
 };
@@ -172,7 +172,7 @@ static void start(pl_serial_port_t *port, loop_t *loop, uint8_t data_bits)
     (void)memset(loop, 0, sizeof *loop);
     (void)pthread_mutex_init(&loop->lock, NULL);
     pl_serial_init(port, &loop_backend, loop, &buffers);
-    pl_serial_notify_set(port, on_events, NULL);
+    pl_serial_callback_set(port, on_events, NULL);
     PL_CHECK_EQ(pl_serial_configure(port, &config), PL_SERIAL_OK);
     PL_CHECK_EQ(pl_serial_start(port), PL_SERIAL_OK);
 }

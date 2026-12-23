@@ -17,7 +17,7 @@
  * to pl_serial_init(). Two calls are added to the generated project:
  *
  *   pl_serial_stm32_irq_handler()   in the interrupt handler of the UART
- *   pl_serial_stm32_exti()          in HAL_GPIO_EXTI_Callback(), if modem inputs are connected
+ *   pl_serial_stm32_exti_callback()          in HAL_GPIO_EXTI_Callback(), if modem inputs are connected
  *
  * Supported configurations:
  *
@@ -177,7 +177,7 @@ void pl_serial_stm32_irq_handler(pl_serial_stm32_t *ctx);
  * @param ctx  Initialized context.
  * @param pin  GPIO_PIN_ mask passed to HAL_GPIO_EXTI_Callback().
  */
-void pl_serial_stm32_exti(pl_serial_stm32_t *ctx, uint16_t pin);
+void pl_serial_stm32_exti_callback(pl_serial_stm32_t *ctx, uint16_t pin);
 
 #ifdef __cplusplus
 }

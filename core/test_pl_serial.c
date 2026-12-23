@@ -230,14 +230,14 @@ static void test_write(void)
     PL_CHECK_EQ(pl_serial_tx_space(&f.port), TX_SIZE);
     PL_CHECK_EQ(pl_serial_write(&f.port, data, 3u), 3);
     PL_CHECK_EQ(pl_serial_tx_space(&f.port), TX_SIZE - 3);
-    PL_CHECK_EQ(f.fake.tx_kicks, 1);
+    PL_CHECK_EQ(f.fake.tx_starts, 1);
     PL_CHECK_EQ(pl_serial_write(&f.port, data + 3, sizeof data - 3u), TX_SIZE - 3);
-    PL_CHECK_EQ(f.fake.tx_kicks, 2);
+    PL_CHECK_EQ(f.fake.tx_starts, 2);
 
     /* No call of the backend if nothing was queued. */
     PL_CHECK_EQ(pl_serial_write(&f.port, data, 1u), 0);
     PL_CHECK_EQ(pl_serial_write(&f.port, NULL, 0u), 0);
-    PL_CHECK_EQ(f.fake.tx_kicks, 2);
+    PL_CHECK_EQ(f.fake.tx_starts, 2);
 
     PL_CHECK_EQ(pl_ringbuf_read(&f.port.tx, sent, sizeof sent), TX_SIZE);
     PL_CHECK_MEM_EQ(sent, data, sizeof sent);
@@ -251,11 +251,11 @@ static void test_write_all(void)
 
     PL_CHECK(!pl_serial_write_all(&f.port, data, sizeof data));
     PL_CHECK(pl_serial_write_all(&f.port, NULL, 0u));
-    PL_CHECK_EQ(f.fake.tx_kicks, 0);
+    PL_CHECK_EQ(f.fake.tx_starts, 0);
     PL_CHECK_EQ(pl_ringbuf_count(&f.port.tx), 0);
 
     PL_CHECK(pl_serial_write_all(&f.port, data, TX_SIZE));
-    PL_CHECK_EQ(f.fake.tx_kicks, 1);
+    PL_CHECK_EQ(f.fake.tx_starts, 1);
     PL_CHECK_EQ(pl_ringbuf_count(&f.port.tx), TX_SIZE);
 }
 
@@ -439,11 +439,11 @@ static void test_notify(void)
     set_up(&f);
 
     pl_serial_backend_notify(&f.port, PL_SERIAL_EVENT_RX); /* no callback set */
-    pl_serial_notify_set(&f.port, record_events, &record);
+    pl_serial_callback_set(&f.port, record_events, &record);
     pl_serial_backend_notify(&f.port, PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_RX_IDLE);
     PL_CHECK_EQ(record.calls, 1);
     PL_CHECK_EQ(record.events, PL_SERIAL_EVENT_RX | PL_SERIAL_EVENT_RX_IDLE);
-    pl_serial_notify_set(&f.port, NULL, NULL);
+    pl_serial_callback_set(&f.port, NULL, NULL);
     pl_serial_backend_notify(&f.port, PL_SERIAL_EVENT_RX);
     PL_CHECK_EQ(record.calls, 1);
 }
@@ -455,7 +455,7 @@ static void test_fault(void)
     fixture_t      f;
     set_up(&f);
 
-    pl_serial_notify_set(&f.port, record_events, &record);
+    pl_serial_callback_set(&f.port, record_events, &record);
     PL_CHECK_EQ(pl_serial_start(&f.port), PL_SERIAL_OK);
     PL_CHECK_EQ(pl_serial_fault(&f.port), PL_SERIAL_OK);
     PL_CHECK(pl_ringbuf_put(&f.port.rx, 7u));
@@ -729,7 +729,7 @@ static void test_break(void)
     PL_CHECK_EQ(pl_serial_write(&f.port, "a", 1u), 0);
     PL_CHECK(!pl_serial_write_all(&f.port, "a", 1u));
     PL_CHECK(pl_serial_write_all(&f.port, NULL, 0u));
-    PL_CHECK_EQ(f.fake.tx_kicks, 0);
+    PL_CHECK_EQ(f.fake.tx_starts, 0);
 
     f.fake.break_result = PL_SERIAL_ERR_IO;
     PL_CHECK_EQ(pl_serial_break_set(&f.port, false), PL_SERIAL_ERR_IO);

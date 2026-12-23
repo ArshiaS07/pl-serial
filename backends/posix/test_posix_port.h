@@ -83,7 +83,7 @@ static inline void set_up(posix_port_t *p)
     }
     open_device(p);
     pl_serial_init(&p->port, &pl_serial_posix, &p->ctx, &buffers);
-    pl_serial_notify_set(&p->port, record_events, p);
+    pl_serial_callback_set(&p->port, record_events, p);
 }
 
 /* Configures and starts the port. */

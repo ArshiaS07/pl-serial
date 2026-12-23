@@ -296,7 +296,7 @@ static void on_rx_event(UART_HandleTypeDef *huart, uint16_t size)
  * Starts transmission of the next contiguous block. Returns false if the ring is empty or the
  * transfer is rejected by the HAL. Interrupt context, or interrupts disabled.
  */
-static bool tx_start(pl_serial_stm32_t *ctx)
+static bool tx_dma_start(pl_serial_stm32_t *ctx)
 {
     const uint8_t *src = NULL;
     const size_t   count = pl_ringbuf_peek(&ctx->port->tx, &src) / ctx->char_size;
@@ -315,7 +315,7 @@ static bool tx_start(pl_serial_stm32_t *ctx)
 /** Continues or ends transmission after a transfer. Interrupt context, or interrupts disabled. */
 static void tx_next(pl_serial_stm32_t *ctx)
 {
-    if (!tx_start(ctx) && pl_serial_fault(ctx->port) == PL_SERIAL_OK) {
+    if (!tx_dma_start(ctx) && pl_serial_fault(ctx->port) == PL_SERIAL_OK) {
         ctx->tx_active = false;
         rs485_drive(ctx, false);
         pl_serial_backend_notify(ctx->port, PL_SERIAL_EVENT_TX_IDLE);
@@ -586,7 +586,7 @@ static uint32_t stm32_caps(void *ctx_)
            (ctx->de.port != NULL ? PL_SERIAL_CAP_RS485 : 0u);
 }
 
-static void stm32_tx_kick(void *ctx_)
+static void stm32_tx_start(void *ctx_)
 {
     pl_serial_stm32_t *ctx = ctx_;
     const uint32_t     primask = irq_disable();
@@ -595,7 +595,7 @@ static void stm32_tx_kick(void *ctx_)
     if (!ctx->tx_active && pl_serial_fault(ctx->port) == PL_SERIAL_OK) {
         ctx->tx_active = true;
         rs485_drive(ctx, true);
-        (void)tx_start(ctx);
+        (void)tx_dma_start(ctx);
     }
     irq_restore(primask);
 }
@@ -641,7 +641,7 @@ static void stm32_tx_discard(void *ctx_)
         (void)HAL_UART_AbortTransmit(ctx->huart);
     }
     primask = irq_disable();
-    pl_serial_backend_tx_drop(ctx->port);
+    pl_serial_backend_tx_clear(ctx->port);
     if (ctx->tx_aborting) {
         const bool sent = __HAL_DMA_GET_COUNTER(ctx->huart->hdmatx) != ctx->tx_length;
 
@@ -703,7 +703,7 @@ const pl_serial_backend_t pl_serial_stm32 = {
     .configure = stm32_configure,
     .start = stm32_start,
     .stop = stm32_stop,
-    .tx_kick = stm32_tx_kick,
+    .tx_start = stm32_tx_start,
     .tx_idle = stm32_tx_idle,
     .rx_poll = stm32_rx_poll,
     .rx_consumed = stm32_rx_consumed,
@@ -769,7 +769,7 @@ pl_serial_status_t pl_serial_stm32_init(pl_serial_stm32_t *ctx, const pl_serial_
     return PL_SERIAL_OK;
 }
 
-void pl_serial_stm32_exti(pl_serial_stm32_t *ctx, uint16_t pin)
+void pl_serial_stm32_exti_callback(pl_serial_stm32_t *ctx, uint16_t pin)
 {
     assert(ctx != NULL);
 

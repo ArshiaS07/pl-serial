@@ -166,7 +166,7 @@ static void events_clear(void)
 
 void HAL_GPIO_EXTI_Callback(uint16_t pin)
 {
-    pl_serial_stm32_exti(&backend, pin);
+    pl_serial_stm32_exti_callback(&backend, pin);
 }
 
 void bench_uart_irq_handler(void)
@@ -195,7 +195,7 @@ static pl_serial_status_t port_init(uint8_t *dma_buffer, uint8_t *tx, size_t tx_
 
     if (status == PL_SERIAL_OK) {
         pl_serial_init(&port, &pl_serial_stm32, &backend, &buffers);
-        pl_serial_notify_set(&port, record_events, &events);
+        pl_serial_callback_set(&port, record_events, &events);
     }
     return status;
 }
@@ -1053,7 +1053,7 @@ static uint32_t test_lines(bench_report_t *report)
     EXPECT(lines == PL_SERIAL_LINE_DTR);
 
     /* An interrupt on another GPIO port may have the pin number of an output. */
-    pl_serial_stm32_exti(&backend, SERIAL_DTR_Pin | SERIAL_RTS_Pin);
+    pl_serial_stm32_exti_callback(&backend, SERIAL_DTR_Pin | SERIAL_RTS_Pin);
     EXPECT(event_count(PL_SERIAL_EVENT_LINES) == 0u);
 
     /* Inputs: one event per edge. */
@@ -1492,7 +1492,7 @@ static uint32_t test_fault(bench_report_t *report)
     huart3.RxState = HAL_UART_STATE_BUSY_RX;
     EXPECT(pl_serial_start(&port) == PL_SERIAL_ERR_IO);
     EXPECT(!pl_serial_running(&port));
-    pl_serial_stm32_exti(&backend, SERIAL_CTS_Pin);
+    pl_serial_stm32_exti_callback(&backend, SERIAL_CTS_Pin);
     EXPECT(event_count(PL_SERIAL_EVENT_LINES) == 0u);
     huart3.RxState = HAL_UART_STATE_READY;
 
