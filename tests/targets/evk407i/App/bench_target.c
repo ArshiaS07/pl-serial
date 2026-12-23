@@ -1130,6 +1130,37 @@ static uint32_t test_restart(bench_report_t *report)
     return loopback_transfer(&control);
 }
 
+/*
+ * A port is restarted while the last character leaves the UART, at varying times. The end of this
+ * character is not reported as the end of the next one, which takes at least one frame.
+ */
+static uint32_t idle_after_restart(void)
+{
+    const pl_serial_config_t fast = {.baud = 921600u, .data_bits = 8u};
+    const uint32_t           frame = bits_to_cycles(FRAME_BITS_8N1, fast.baud);
+
+    EXPECT(port_run(&fast) == PL_SERIAL_OK);
+    for (uint32_t i = 0u; i < 20000u; ++i) {
+        const uint32_t delay = i % (FRAME_BITS_8N1 + 2u) * frame / FRAME_BITS_8N1 + i % 181u;
+        const uint32_t start = cycles();
+
+        EXPECT(pl_serial_write_all(&port, "A", 1u));
+        while (cycles() - start < delay) {
+        }
+        pl_serial_stop(&port);
+        EXPECT(pl_serial_start(&port) == PL_SERIAL_OK);
+        events_clear();
+        const uint32_t written = cycles();
+
+        EXPECT(pl_serial_write_all(&port, "B", 1u));
+        EXPECT(wait_tx_idle(2u));
+        EXPECT(event_count(PL_SERIAL_EVENT_TX_IDLE) == 1u);
+        EXPECT(event_time(PL_SERIAL_EVENT_TX_IDLE) - written >= frame);
+        wait_us(15u);
+    }
+    return 0u;
+}
+
 static uint32_t test_tx_idle(bench_report_t *report)
 {
     enum { CHARS = 20 };
@@ -1153,7 +1184,7 @@ static uint32_t test_tx_idle(bench_report_t *report)
         statistics_add(&delay, duration - frames);
     }
     statistics_report(&delay, report);
-    return 0u;
+    return idle_after_restart();
 }
 
 /* Drives an unconnected input through its pull resistors. */
@@ -1672,6 +1703,211 @@ static uint32_t test_discard_twice(bench_report_t *report)
     return 0u;
 }
 
+/* ---- Random operations ---- */
+
+/* Pseudorandom numbers, xorshift32 (Marsaglia, Xorshift RNGs, 2003). */
+static uint32_t random_next(uint32_t *state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    return *state;
+}
+
+static uint32_t timer_random;
+
+/* Interrupt of the application. */
+void TIM6_DAC_IRQHandler(void)
+{
+    TIM6->SR = 0u;
+    TIM6->ARR = 20u + random_next(&timer_random) % 200u;
+    wait_us(random_next(&timer_random) % 40u);
+}
+
+static void port_priority_set(uint32_t priority)
+{
+    HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, priority, 0u);
+    HAL_NVIC_SetPriority(DMA1_Stream3_IRQn, priority, 0u);
+    HAL_NVIC_SetPriority(USART3_IRQn, priority, 0u);
+}
+
+/*
+ * Starts interrupts at random intervals of 20 to 220 us, which last up to 40 us. With a priority
+ * above that of the port, they also delay its handlers. With a lower priority, the port continues
+ * to transfer data while the main loop is delayed.
+ */
+static void timer_start(uint32_t seed, bool above_port)
+{
+    timer_random = seed;
+    port_priority_set(1u);
+    __HAL_RCC_TIM6_CLK_ENABLE();
+    TIM6->PSC = 2u * HAL_RCC_GetPCLK1Freq() / 1000000u - 1u; /* APB1 timer clock to 1 MHz */
+    TIM6->ARR = 100u;
+    TIM6->DIER = TIM_DIER_UIE;
+    HAL_NVIC_SetPriority(TIM6_DAC_IRQn, above_port ? 0u : 2u, 0u);
+    HAL_NVIC_EnableIRQ(TIM6_DAC_IRQn);
+    TIM6->CR1 = TIM_CR1_CEN;
+}
+
+static void timer_stop(void)
+{
+    TIM6->CR1 = 0u;
+    HAL_NVIC_DisableIRQ(TIM6_DAC_IRQn);
+    port_priority_set(0u);
+}
+
+enum { RANDOM_PERIOD = 251, RANDOM_QUEUED = 200, RANDOM_DISCARDS = 8 };
+
+/*
+ * Characters are numbered in the order of their transmission. After a discard, the reception
+ * continues at the first character that was written after it. Less than one period is in transfer,
+ * so the number of a character follows from its value.
+ */
+typedef struct {
+    uint32_t sent;
+    uint32_t received;                  /* number of the next character */
+    uint32_t discards[RANDOM_DISCARDS]; /* first character after a discard, ascending */
+    uint32_t pending;                   /* discards that the reception has not passed */
+} random_model_t;
+
+/* Set by the callback if the transmitter is reported idle before the last stop bit. */
+static atomic_bool random_early;
+
+static void random_callback(void *ctx, uint32_t bits)
+{
+    record_events(ctx, bits);
+    if ((bits & PL_SERIAL_EVENT_TX_IDLE) != 0u &&
+        (READ_BIT(huart3.Instance->SR, USART_SR_TC) == 0u || driver_enabled())) {
+        atomic_store(&random_early, true);
+    }
+}
+
+static uint32_t random_read(random_model_t *m, size_t count)
+{
+    uint8_t data[CHUNK];
+
+    count = pl_serial_read(&port, data, count < CHUNK ? count : CHUNK);
+    for (size_t i = 0u; i < count; ++i) {
+        while (data[i] != m->received % RANDOM_PERIOD) {
+            EXPECT(m->pending != 0u); /* lost, repeated or damaged */
+            m->received = m->discards[0];
+            --m->pending;
+            memmove(&m->discards[0], &m->discards[1], sizeof m->discards - sizeof m->discards[0]);
+        }
+        EXPECT(m->received < m->sent);
+        ++m->received;
+        while (m->pending != 0u && m->discards[0] <= m->received) {
+            --m->pending;
+            memmove(&m->discards[0], &m->discards[1], sizeof m->discards - sizeof m->discards[0]);
+        }
+    }
+    return 0u;
+}
+
+/* Waits for the end of the transmission. All characters that were not discarded are received. */
+static uint32_t random_settle(random_model_t *m)
+{
+    EXPECT(wait_tx_idle(10u));
+    EXPECT(!driver_enabled());
+    wait_us(100u);
+    while (pl_serial_rx_count(&port) != 0u) {
+        const uint32_t line = random_read(m, CHUNK);
+
+        if (line != 0u) {
+            return line;
+        }
+    }
+    EXPECT(m->pending != 0u ? m->discards[m->pending - 1u] == m->sent : m->received == m->sent);
+    m->received = m->sent;
+    m->pending = 0u;
+    EXPECT(no_errors());
+    return 0u;
+}
+
+static uint32_t random_step(random_model_t *m, uint32_t *random, const pl_serial_config_t *config)
+{
+    const uint32_t action = random_next(random) % 100u;
+    const uint32_t value = random_next(random);
+
+    if (action < 50u) {
+        uint8_t        data[40];
+        const uint32_t count = 1u + value % (action < 25u ? 3u : sizeof data);
+
+        if (m->sent - m->received + count <= RANDOM_QUEUED) {
+            for (uint32_t i = 0u; i < count; ++i) {
+                data[i] = (uint8_t)((m->sent + i) % RANDOM_PERIOD);
+            }
+            EXPECT(pl_serial_write_all(&port, data, count));
+            m->sent += count;
+        }
+    } else if (action < 75u) {
+        return random_read(m, 1u + value % CHUNK);
+    } else if (action < 87u) {
+        wait_us(value % 60u);
+    } else if (action < 95u) {
+        if (m->pending < RANDOM_DISCARDS) {
+            pl_serial_tx_discard(&port);
+            m->discards[m->pending] = m->sent;
+            ++m->pending;
+        }
+    } else if (action < 99u) {
+        return random_settle(m);
+    } else {
+        pl_serial_stop(&port);
+        EXPECT(!driver_enabled());
+        wait_us(50u); /* characters still in the UART */
+        while (pl_serial_rx_count(&port) != 0u) {
+            const uint32_t line = random_read(m, CHUNK);
+
+            if (line != 0u) {
+                return line;
+            }
+        }
+        m->received = m->sent;
+        m->pending = 0u;
+        EXPECT(port_run_loopback(config) == PL_SERIAL_OK);
+    }
+    EXPECT(!atomic_load(&random_early));
+    EXPECT(pl_serial_fault(&port) == PL_SERIAL_OK);
+    return 0u;
+}
+
+static uint32_t random_run(uint32_t seed, bool timer_above_port)
+{
+    enum { DURATION_MS = 1000 };
+    const pl_serial_config_t config = {.baud = 921600u, .data_bits = 8u};
+    const pl_serial_rs485_t  rs485 = {.enabled = true, .receive_own = true};
+    uint32_t                 random = seed;
+    random_model_t           model = {0};
+    uint32_t                 line = 0u;
+
+    port_stop();
+    atomic_store(&random_early, false);
+    pl_serial_callback_set(&port, PL_SERIAL_EVENT_TX_IDLE, random_callback, &events);
+    EXPECT(pl_serial_rs485_set(&port, &rs485) == PL_SERIAL_OK);
+    EXPECT(port_run_loopback(&config) == PL_SERIAL_OK);
+    const uint32_t start = HAL_GetTick();
+
+    timer_start(random_next(&random), timer_above_port);
+    while (line == 0u && HAL_GetTick() - start < DURATION_MS) {
+        line = random_step(&model, &random, &config);
+    }
+    if (line == 0u) {
+        line = random_settle(&model);
+    }
+    timer_stop();
+    return line;
+}
+
+/* Every call uses other random numbers. */
+static uint32_t test_random(bench_report_t *report)
+{
+    const uint32_t line = random_run(cycles() | 1u, true);
+    (void)report;
+
+    return line != 0u ? line : random_run(cycles() | 1u, false);
+}
+
 static uint32_t test_fault(bench_report_t *report)
 {
     (void)report;
@@ -2091,6 +2327,7 @@ void bench_target_run(void)
         [BENCH_TEST_RS485] = test_rs485,
         [BENCH_TEST_FAULT] = test_fault,
         [BENCH_TEST_DISCARDS] = test_discard_twice,
+        [BENCH_TEST_RANDOM] = test_random,
         [BENCH_TEST_DELAY] = test_delayed_write,
         [BENCH_TEST_CALLBACK] = test_callback,
     };

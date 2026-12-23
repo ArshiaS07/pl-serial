@@ -30,7 +30,7 @@ enum {
     BENCH_RX_RING = 1024,  /* receive ring of the target */
     BENCH_RX_BUFFER = 256, /* DMA buffer of the target */
     BENCH_RESTARTS = 400,  /* restarts in a run with BENCH_RESTART */
-    BENCH_VERSION = 6,     /* incremented with every change of the protocol */
+    BENCH_VERSION = 7,     /* incremented with every change of the protocol */
 };
 
 #define BENCH_MAGIC 0x48434E42u /* "BNCH" */
@@ -55,6 +55,7 @@ typedef enum {
     BENCH_TEST_DELAY,    /* transmission ends before pl_serial_write() returns */
     BENCH_TEST_CALLBACK, /* reading in the callback */
     BENCH_TEST_DISCARDS, /* two transmit discards in succession */
+    BENCH_TEST_RANDOM,   /* random operations and interrupts */
 } bench_command_t;
 
 /* Flags of BENCH_RUN. */
