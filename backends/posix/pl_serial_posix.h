@@ -39,6 +39,11 @@
  * does not affect programs that have opened the device before, and processes with the capability
  * CAP_SYS_ADMIN, such as services running as root (TIOCEXCL(2const)).
  *
+ * The I/O thread has the scheduling policy and priority of the thread that calls pl_serial_start(),
+ * unless that thread has set SCHED_RESET_ON_FORK. The callback is executed in the I/O thread. For
+ * short delays on a busy system, the port is started from a thread with SCHED_FIFO or SCHED_RR, which
+ * requires a permission (RLIMIT_RTPRIO, sched(7)).
+ *
  * Linux asserts DTR and RTS when the device is opened. pl_serial_tx_idle() reports the state of the
  * driver's output queue and does not cover characters buffered in a USB adapter.
  */

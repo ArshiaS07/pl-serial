@@ -228,6 +228,37 @@ Error counters depend on the kernel driver:
 | `cp210x` | Supported; some CP2102 devices report no errors, the counters remain 0 |
 | `pl2303`, `ch341` | Not supported, `PL_SERIAL_CAP_ERRORS` is not set |
 
+### Priority of the I/O thread
+
+A character is reported when the I/O thread is executed. With the default policy
+of Linux, the thread competes with all other threads, and the delay increases on
+a busy system. A real-time policy avoids this. The I/O thread inherits policy and
+priority from the thread that calls `pl_serial_start()`; the caller can restore
+its own afterwards:
+
+```c
+const struct sched_param rt = {.sched_priority = 50};
+struct sched_param       before;
+int                      policy;
+
+pthread_getschedparam(pthread_self(), &policy, &before);
+if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &rt) != 0) {
+    /* EPERM: RLIMIT_RTPRIO of the user is 0 */
+}
+status = pl_serial_start(&port);
+pthread_setschedparam(pthread_self(), policy, &before);
+```
+
+- The permission is granted by the administrator, for example with `rtprio` in
+  `/etc/security/limits.conf`.
+- The I/O thread waits in `poll()` and requires processor time only for
+  transfers and for the callback. With a real-time policy, a callback that does
+  not return blocks a processor.
+- Policy and priority are not a setting of the library, because their
+  permissions and suitable values depend on the system.
+
+### Input queue
+
 The input queue of the kernel holds 4095 characters. When it is almost full, the
 kernel stops the driver, and the device loses characters that no driver is
 required to report. The I/O thread therefore reads the queue continuously and

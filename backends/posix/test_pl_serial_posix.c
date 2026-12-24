@@ -605,6 +605,29 @@ static void test_full_duplex(void)
     tear_down(&p);
 }
 
+/* The I/O thread inherits the policy of the thread that starts the port. SCHED_BATCH requires no
+ * permission. */
+static void test_thread_policy(void)
+{
+    const struct sched_param none = {.sched_priority = 0};
+    static posix_port_t      p;
+    struct sched_param       param;
+    int                      policy = -1;
+    set_up(&p);
+
+    PL_CHECK_EQ(pthread_setschedparam(pthread_self(), SCHED_BATCH, &none), 0);
+    run(&p, &config_8n1);
+    PL_CHECK_EQ(pthread_setschedparam(pthread_self(), SCHED_OTHER, &none), 0);
+    PL_CHECK_EQ(pthread_getschedparam(p.ctx.thread, &policy, &param), 0);
+    PL_CHECK_EQ(policy, SCHED_BATCH);
+
+    pl_serial_stop(&p.port);
+    PL_CHECK_EQ(pl_serial_start(&p.port), PL_SERIAL_OK);
+    PL_CHECK_EQ(pthread_getschedparam(p.ctx.thread, &policy, &param), 0);
+    PL_CHECK_EQ(policy, SCHED_OTHER);
+    tear_down(&p);
+}
+
 int main(void)
 {
     test_open_failure();
@@ -628,5 +651,6 @@ int main(void)
     test_stop_with_input();
     test_read_in_callback();
     test_full_duplex();
+    test_thread_policy();
     return PL_CHECK_RESULT();
 }
