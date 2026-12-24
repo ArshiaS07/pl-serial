@@ -44,7 +44,7 @@
       "displayName": "ATmega128A, avr-gcc, build only",
       "inherits": "base",
       "toolchainFile": "${sourceDir}/external/embedded-tools/cmake/toolchains/avr-atmega128a.cmake",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "MinSizeRel" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "MinSizeRel", "PL_SERIAL_AVR": "ON" }
     },
     {
       "name": "stm32f407",

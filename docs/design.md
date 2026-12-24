@@ -21,6 +21,7 @@ HAL, driver or operating system
 | `pl::serial` | `core/` | Platform-independent core |
 | `pl::serial_posix` | `backends/posix/` | Linux: termios, one I/O thread per port |
 | `pl::serial_stm32` | `backends/stm32/` | STM32F4: STM32Cube HAL, DMA in both directions |
+| `pl::serial_avr` | `backends/avr/` | ATmega128A: one interrupt per character |
 
 A backend is a constant function table and a context per port. Several
 backends can be used in one program. The library allocates no memory; port,
@@ -94,6 +95,7 @@ Losses detected by the library increment a counter and are reported by
 | Linux: device | Driver does not empty the device in time | `OVERRUN`, if reported by the driver |
 | STM32: DMA buffer | Interrupt served too late | `OVERRUN`, once per occurrence |
 | STM32: data register | DMA controller delayed by more than one character | `OVERRUN`, once per occurrence |
+| ATmega128A: receive buffer | Interrupt served more than two characters late | `OVERRUN`, once per occurrence |
 
 The counters wrap at 65536. An application that evaluates the number of lost
 characters must take snapshots often enough, at 921600 baud at least every
@@ -107,6 +109,7 @@ Characters are discarded without being counted in the following cases:
 | `pl_serial_stop()`, `pl_serial_tx_discard()` | Queued and not transmitted |
 | Fault | Queued and not transmitted; not yet received from the device |
 | RS-485 without `receive_own` | Arriving during a transmission |
+| ATmega128A: `pl_serial_configure()` | Held by the USART and not yet transmitted, at most two |
 
 Losses at the remote receiver cannot be detected by the port. They are
 prevented by flow control or detected by the protocol.
@@ -344,3 +347,126 @@ as there is space and counted as `RX_FULL` otherwise.
 release the UART and its pins, for example before entering a low-power mode, the
 application stops the port and calls `HAL_UART_DeInit()`. The generated
 initialization function and `pl_serial_configure()` make the port usable again.
+
+## ATmega128A backend
+
+| Property | Behavior |
+|---|---|
+| Baud rate | Deviation at most 2.2% |
+| Frame formats | 5 to 9 data bits, no, even or odd parity, 1 or 2 stop bits, all combinations |
+| RTS/CTS | Per direction, if the respective pin is assigned |
+| Modem lines | Active low; outputs on any pin, inputs on the pins of INT0 to INT7 |
+| RS-485 | Driver enable on any pin; delays are not supported |
+| Break | Received as framing error with character 0; transmission is not supported |
+| Transmitter idle | Last stop bit transmitted (TXC flag) |
+| Idle line | Not reported; the USART does not detect it |
+
+Section and table numbers refer to the ATmega128A datasheet, 8151J.
+
+### Interrupts
+
+| Interrupt | Action |
+|---|---|
+| Receive complete | Stores one character, counts its errors, updates RTS |
+| Data register empty | Passes the next character to the USART |
+| Transmit complete | Enabled when the ring is empty; releases the RS-485 driver, reports `TX_IDLE` |
+| INT0 to INT7 | Pauses or resumes the transmitter, reports `LINES` |
+
+The application defines the vectors, so that a USART that is not used by the
+library remains available to it. Longest execution times including entry and
+exit, measured at 8 MHz with `-Os`, without assertions and without a callback:
+
+| Interrupt | Cycles | Time |
+|---|---|---|
+| Receive complete | 440 | 55 us |
+| Data register empty | 332 | 42 us |
+
+A character occupies the CPU for the sum of both if data are transferred in both
+directions: approx. 37% of its time at 38400 baud and 74% at 76800 baud.
+
+### Interrupt latency
+
+The USART holds two received characters while a third one is being received
+(section 25.7.4). A character is lost if interrupts remain disabled for longer
+than two character times:
+
+| Baud rate | Two characters (8N1) |
+|---|---|
+| 9600 | 2083 us |
+| 38400 | 521 us |
+| 76800 | 260 us |
+
+The notification callback is executed with interrupts disabled and must be short
+compared to these times. No characters are added to the receive ring during the
+callback; those that arrive meanwhile are held by the USART. A callback that
+takes too long is indicated by `OVERRUN`.
+
+### Baud rate
+
+The baud rate is the clock divided by 16 or, at double speed, by 8 times an
+integer. Normal speed is used if its deviation is at most 1.5%, because its
+receiver tolerates a larger deviation of the peer. Otherwise double speed is
+used up to a deviation of 2.2%.
+
+| Clock | 9600 | 19200 | 38400 | 57600 | 76800 | 115200 |
+|---|---|---|---|---|---|---|
+| 8 MHz | +0.2% | +0.2% | +0.2% | +2.1% | +0.2% | rejected (-3.5%) |
+| 7.3728 MHz | 0 | 0 | 0 | 0 | 0 | 0 |
+| 16 MHz | +0.2% | +0.2% | +0.2% | -0.8% | +0.2% | +2.1% |
+
+A receiver requires that the transmitter is not much faster: in a continuous
+stream with one stop bit, the next start bit must not begin before the stop bit
+has been sampled. The transmitter may be faster than the receiver by:
+
+| Data and parity bits | Normal speed | Double speed |
+|---|---|---|
+| 8 | 3.9% | 2.6% |
+| 9 | 3.5% | 2.3% |
+| 10 | 3.2% | 2.1% |
+
+These values follow from the position of the samples and agree with measurements
+with 8 and 9 bits. Those for double speed are lower than in table 25-3. A slower
+transmitter is tolerated down to at least -3.3%.
+
+The deviations of both devices add up. At 57600 baud and 8 MHz, a peer with an
+exact baud rate or with the same deviation can be connected. Another AVR at
+double speed that deviates by -0.8% loses characters. This is prevented by a
+second stop bit, which increases the tolerance to 4% with 8 data bits.
+
+### Flow control
+
+The interrupt of CTS stops and restarts the transmitter. Up to two characters
+that have already been passed to the USART are transmitted after CTS has been
+released.
+
+| Free space of the receive ring | RTS |
+|---|---|
+| Less than a quarter | Released: the peer pauses |
+| At least half | Asserted: the peer transmits |
+| In between | Unchanged |
+
+The ring must hold at least 64 characters, so that at least 15 remain free for a
+peer that transmits the contents of its FIFO after RTS has been released.
+
+### Modem inputs
+
+An external interrupt detects either rising or falling edges; a mode for both is
+not specified (tables 17-1 and 17-3). The interrupt handler selects the edge
+that ends the present level and then reads the level again, so that a change in
+the meantime is not missed. A pulse that is shorter than the interrupt latency
+is reported as one event.
+
+The interrupt of an input is enabled while the port is running, and only if CTS
+is used for flow control or `LINES` is requested. Otherwise, no vector has to be
+defined. The levels can always be read with `pl_serial_lines_get()`.
+
+### Stopping
+
+`pl_serial_stop()` disables the receiver and the interrupts. Characters that the
+USART has received remain readable, and those it has yet to transmit are
+completed. The transmitter remains enabled, so that the line stays idle.
+
+`pl_serial_configure()` changes the baud rate and the format immediately. A
+character that is still being transmitted is corrupted (section 25.4). An
+application that changes the configuration while it transmits therefore waits
+for `pl_serial_tx_idle()` before it stops the port.

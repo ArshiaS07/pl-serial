@@ -14,8 +14,8 @@ Portable serial port library in C for microcontrollers and PCs.
 |---|---|
 | Linux (termios) | Available |
 | STM32F4 (STM32Cube HAL, DMA) | Available |
+| ATmega128A (interrupts) | Available |
 | Windows (Win32) | Planned |
-| ATmega128A | Planned |
 
 The API is declared in `core/pl_serial.h`. Structure and semantics are
 described in [docs/design.md](docs/design.md).
@@ -82,6 +82,31 @@ void USART3_IRQHandler(void)
     pl_serial_stm32_irq_handler(&ctx);
 }
 ```
+
+On an ATmega128A, the backend accesses a USART directly. The application defines
+its interrupt vectors with a macro. Requirements and supported baud rates are
+listed in `backends/avr/pl_serial_avr.h`:
+
+```cmake
+set(PL_SERIAL_AVR ON)
+add_subdirectory(external/pl-serial)
+target_link_libraries(app PRIVATE pl::serial pl::serial_avr)
+```
+
+```c
+static pl_serial_avr_t ctx;
+
+PL_SERIAL_AVR_USART_ISR(1, &ctx)
+
+const pl_serial_avr_hw_t hw = {.usart = 1, .clock_hz = 8000000};
+
+pl_serial_avr_init(&ctx, &hw);
+pl_serial_init(&port, &pl_serial_avr, &ctx, &buffers);
+```
+
+avr-gcc implements 16-bit atomic access by calls to `__atomic_load_2()` and
+`__atomic_store_2()`, which avr-libc does not provide. An implementation is
+included in `external/embedded-tools/targets/avr/atomic.c`.
 
 ## Building and testing
 
