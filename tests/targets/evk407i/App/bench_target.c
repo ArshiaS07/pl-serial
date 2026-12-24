@@ -635,15 +635,14 @@ static uint32_t test_config(bench_report_t *report)
         {.baud = 115200u, .data_bits = 8u, .flow_rx = PL_SERIAL_FLOW_XON_XOFF},
         {.baud = 2800000u, .data_bits = 8u}, /* PCLK1 / 15, maximum is PCLK1 / 16 */
         {.baud = 2400000u, .data_bits = 8u}, /* nearest divider: 2.8% deviation */
+        {.baud = 640u, .data_bits = 8u},     /* PCLK1 / 65625, maximum divider is 65535 */
     };
     /* PCLK1 is 42 MHz. */
     static const struct {
         uint32_t baud;
         uint32_t divider;
     } rates[] = {
-        {9600u, 4375u},
-        {115200u, 365u},
-        {921600u, 46u}, /* 45.57 */
+        {641u, 65523u},  {9600u, 4375u}, {115200u, 365u}, {921600u, 46u}, /* 45.57 */
         {2625000u, 16u},
     };
     (void)report;

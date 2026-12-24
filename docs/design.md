@@ -237,7 +237,7 @@ to be suspended for approx. 40 ms at 921600 baud or 340 ms at 115200 baud.
 
 | Property | Behavior |
 |---|---|
-| Baud rate | Up to 1/16 of the UART clock, deviation at most 1.5%. Rejected, for example: 921600 baud with a UART clock of 16 MHz (2.1%) |
+| Baud rate | From 1/65535 to 1/16 of the UART clock, deviation at most 1.5%. Rejected, for example: 921600 baud with a UART clock of 16 MHz (2.1%) |
 | Frame formats | 7E, 7O, 8N, 8E, 8O, 9N with 1 or 2 stop bits |
 | RTS/CTS | Transmitter: if CTS is enabled in the generated configuration. Receiver: if a pin is assigned to RTS |
 | Modem lines | GPIO pins, active low; inputs report changes by external interrupt |

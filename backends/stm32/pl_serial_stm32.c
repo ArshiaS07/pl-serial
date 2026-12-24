@@ -45,8 +45,10 @@
  */
 #define BAUD_ERROR_MAX_PERMILLE 15u
 
-/* Minimum baud rate divider with 16 times oversampling (RM0090 Rev 23 section 30.3.4). */
+/* Baud rate divider with 16 times oversampling, in the format of USART_BRR (RM0090 Rev 23 sections
+ * 30.3.4 and 30.6.3). */
 #define BAUD_DIVIDER_MIN 16u
+#define BAUD_DIVIDER_MAX 65535u
 
 /* Maximum number of transfers of a DMA stream (DMA_SxNDTR, RM0090 Rev 23 section 10.5.6). */
 #define DMA_LENGTH_MAX 65535u
@@ -457,7 +459,7 @@ static uint32_t baud_divider(uint32_t clock, uint32_t baud)
 {
     const uint32_t divider = (uint32_t)(((uint64_t)clock + baud / 2u) / baud);
 
-    if (divider < BAUD_DIVIDER_MIN) {
+    if (divider < BAUD_DIVIDER_MIN || divider > BAUD_DIVIDER_MAX) {
         return 0u;
     }
     const uint32_t actual = clock / divider;

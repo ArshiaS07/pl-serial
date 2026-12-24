@@ -21,7 +21,7 @@
  *
  * Supported configurations:
  *
- *   baud rate      up to 1/16 of the UART clock, deviation at most 1.5%
+ *   baud rate      from 1/65535 to 1/16 of the UART clock, deviation at most 1.5%
  *   data bits      7 with parity, 8, 9 without parity
  *   parity         none, even, odd
  *   stop bits      1, 2
