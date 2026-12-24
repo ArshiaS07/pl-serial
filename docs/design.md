@@ -232,7 +232,7 @@ Error counters depend on the kernel driver:
 
 A character is reported when the I/O thread is executed. With the default policy
 of Linux, the thread competes with all other threads, and the delay increases on
-a busy system. A real-time policy avoids this. The I/O thread inherits policy and
+a busy system. A real-time policy reduces it. The I/O thread inherits policy and
 priority from the thread that calls `pl_serial_start()`; the caller can restore
 its own afterwards:
 
@@ -249,13 +249,23 @@ status = pl_serial_start(&port);
 pthread_setschedparam(pthread_self(), policy, &before);
 ```
 
-- The permission is granted by the administrator, for example with `rtprio` in
-  `/etc/security/limits.conf`.
+- The permission is granted by the administrator, for example with the line
+  `<user> - rtprio 50` in a file in `/etc/security/limits.d/`. It is effective
+  after the next login.
 - The I/O thread waits in `poll()` and requires processor time only for
   transfers and for the callback. With a real-time policy, a callback that does
   not return blocks a processor.
 - Policy and priority are not a setting of the library, because their
   permissions and suitable values depend on the system.
+
+Delay of 7019 packets of 24 bytes at 921600 baud, received through a CP2102 on
+Linux 7.0, above the fastest packet of the run. One run of 15 s each:
+
+| Processors | Policy | Mean | 99 % | Maximum |
+|---|---|---|---|---|
+| Idle | `SCHED_OTHER` | 0.62 ms | 1.20 ms | 1.36 ms |
+| All 20 busy | `SCHED_OTHER` | 1.04 ms | 2.17 ms | 7.81 ms |
+| All 20 busy | `SCHED_FIFO`, priority 10 | 0.57 ms | 1.08 ms | 2.98 ms |
 
 ### Input queue
 
