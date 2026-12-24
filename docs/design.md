@@ -377,6 +377,31 @@ withdrawn:
   for example `__HAL_RCC_USART3_FORCE_RESET()` followed by
   `__HAL_RCC_USART3_RELEASE_RESET()`.
 
+### Timing
+
+Measured between two STM32F407 at 168 MHz, compiled with `-Os`, with no other
+interrupts than those of the port and SysTick. The smallest and largest values
+of at least 24 samples are given in microseconds, with a resolution of 0.07 us.
+
+| From | To | 115200 baud | 2625000 baud |
+|---|---|---|---|
+| Call of `pl_serial_write()` | Start bit | 5.1 to 13.7 | 4.9 to 5.4 |
+| Last stop bit | `TX_IDLE` | 3.4 to 4.1 | 3.3 to 3.5 |
+| Last stop bit received | `RX_IDLE`, in addition to one character time | 2.5 to 3.6 | 3.7 to 4.6 |
+| RS-485 driver enable | Start bit | 1.9 to 10.6 | 1.9 to 2.4 |
+| Last stop bit | RS-485 driver disable | 2.7 to 3.1 | 2.6 to 2.9 |
+
+The start bit begins with the bit clock of the UART, which adds up to one bit
+time. A change of a modem input is reported within 1.5 to 2.1 us, and within 6.5
+us during a transfer in both directions at 2625000 baud.
+
+The line is idle for one to two bit times between two DMA transfers. A transfer
+ends at the end of the transmit ring or with the last character that was in the
+ring at its start.
+
+An output that switches fast can cause additional `LINES` events at an input
+whose wire runs next to it. The lowest output speed in STM32CubeMX avoids this.
+
 ### Stopping and releasing the UART
 
 `pl_serial_stop()` ends the transfers and leaves the UART initialized. To
