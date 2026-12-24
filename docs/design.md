@@ -237,7 +237,7 @@ to be suspended for approx. 40 ms at 921600 baud or 340 ms at 115200 baud.
 
 | Property | Behavior |
 |---|---|
-| Baud rate | From 1/65535 to 1/16 of the UART clock, deviation at most 1.5%. Rejected, for example: 921600 baud with a UART clock of 16 MHz (2.1%) |
+| Baud rate | From 1/65535 to 1/16 of the UART clock, deviation at most 2.2%, see [Clock and baud rate](#clock-and-baud-rate) |
 | Frame formats | 7E, 7O, 8N, 8E, 8O, 9N with 1 or 2 stop bits |
 | RTS/CTS | Transmitter: if CTS is enabled in the generated configuration. Receiver: if a pin is assigned to RTS |
 | Modem lines | GPIO pins, active low; inputs report changes by external interrupt |
@@ -245,6 +245,27 @@ to be suspended for approx. 40 ms at 921600 baud or 340 ms at 115200 baud.
 | Break | Received as framing error with character 0; transmission is not supported |
 | Transmitter idle | Last stop bit transmitted (TC flag) |
 | Idle line | Reported one character time after the last character |
+
+### Clock and baud rate
+
+The baud rate is the UART clock divided by an integer from 16 to 65535. The
+nearest divider is used if it deviates by at most 2.2%, which is always the case
+for rates below 1/23 of the clock.
+
+| UART clock | Lowest rate | Highest rate | Common rates with a deviation above 1% |
+|---|---|---|---|
+| 16 MHz | 245 | 1000000 | 921600 (+2.1%) |
+| 42 MHz | 641 | 2625000 | 2500000 (-1.2%) |
+| 45 MHz | 687 | 2812500 | 1843200 (+1.7%), 2000000 (-2.2%) |
+| 84 MHz | 1282 | 5250000 | 2500000 (-1.2%) |
+
+The receiver tolerates a deviation of 3.3% between both ends of the line with 8
+data and parity bits and of 3.0% with 9 (RM0090 Rev 23 section 30.3.5, table
+146). The limit leaves 0.8% to the peer and to the clocks of both devices, which
+is sufficient for crystals. The internal oscillator (HSI) is specified with 1%
+at 25 degrees C and with 4% from -10 to 85 degrees C (STM32F407 datasheet,
+table 34) and can exceed the tolerance on its own. The backend cannot detect
+this.
 
 ### Reception
 

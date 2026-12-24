@@ -21,12 +21,15 @@
  *
  * Supported configurations:
  *
- *   baud rate      from 1/65535 to 1/16 of the UART clock, deviation at most 1.5%
+ *   baud rate      from 1/65535 to 1/16 of the UART clock, deviation at most 2.2%
  *   data bits      7 with parity, 8, 9 without parity
  *   parity         none, even, odd
  *   stop bits      1, 2
  *   flow control   RTS/CTS for the transmitter if CTS is enabled in the generated configuration;
  *                  RTS/CTS for the receiver if a pin is assigned to rts
+ *
+ * The limit of the deviation assumes a UART clock derived from a crystal. The internal oscillator
+ * (HSI) can exceed the tolerance of the receiver on its own.
  *
  * Capabilities:
  *

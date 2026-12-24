@@ -39,11 +39,11 @@
 #endif
 
 /*
- * Maximum deviation of the baud rate in per mille. The receiver tolerates 3.03% for both ends of
- * the line with 9-bit frames and a fractional divider (RM0090 Rev 23 section 30.3.5, Table 146).
- * Half of it is reserved for the peer.
+ * Maximum deviation of the baud rate in per mille. The receiver tolerates at least 3.03% for both
+ * ends of the line, with 9-bit frames and a fractional divider (RM0090 Rev 23 section 30.3.5,
+ * Table 146). At least 0.8% remain for the peer and the clock.
  */
-#define BAUD_ERROR_MAX_PERMILLE 15u
+#define BAUD_ERROR_MAX_PERMILLE 22u
 
 /* Baud rate divider with 16 times oversampling, in the format of USART_BRR (RM0090 Rev 23 sections
  * 30.3.4 and 30.6.3). */
