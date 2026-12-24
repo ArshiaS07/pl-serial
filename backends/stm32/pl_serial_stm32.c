@@ -449,18 +449,22 @@ static uint32_t uart_clock(const UART_HandleTypeDef *huart)
     return apb2 ? HAL_RCC_GetPCLK2Freq() : HAL_RCC_GetPCLK1Freq();
 }
 
-/** Returns true if the baud rate can be generated within the permitted deviation. */
-static bool baud_supported(uint32_t clock, uint32_t baud)
+/**
+ * Returns the divider with the smallest deviation from the baud rate, in the format of USART_BRR, or
+ * 0 if the deviation is not permitted.
+ */
+static uint32_t baud_divider(uint32_t clock, uint32_t baud)
 {
     const uint32_t divider = (uint32_t)(((uint64_t)clock + baud / 2u) / baud);
 
     if (divider < BAUD_DIVIDER_MIN) {
-        return false;
+        return 0u;
     }
     const uint32_t actual = clock / divider;
     const uint32_t deviation = actual > baud ? actual - baud : baud - actual;
+    const bool permitted = (uint64_t)deviation * 1000u <= (uint64_t)baud * BAUD_ERROR_MAX_PERMILLE;
 
-    return (uint64_t)deviation * 1000u <= (uint64_t)baud * BAUD_ERROR_MAX_PERMILLE;
+    return permitted ? divider : 0u;
 }
 
 /** Returns true if the flow control is supported with the connected lines. */
@@ -489,12 +493,13 @@ static pl_serial_status_t stm32_configure(void *ctx_, const pl_serial_config_t *
     const bool          parity = config->parity != PL_SERIAL_PARITY_NONE;
     /* The frame length includes the parity bit (M bit, RM0090 Rev 23 section 30.6.4). */
     const uint32_t frame_bits = config->data_bits + (parity ? 1u : 0u);
+    const uint32_t divider = baud_divider(uart_clock(huart), config->baud);
 
     /* 0.5 and 1.5 stop bits are reserved for smartcard mode (RM0090 Rev 23 section 30.3.2). */
     if ((frame_bits != 8u && frame_bits != 9u) || config->parity == PL_SERIAL_PARITY_MARK ||
         config->parity == PL_SERIAL_PARITY_SPACE || config->stop_bits == PL_SERIAL_STOP_BITS_0_5 ||
         config->stop_bits == PL_SERIAL_STOP_BITS_1_5 || !flow_supported(ctx, config) ||
-        !baud_supported(uart_clock(huart), config->baud)) {
+        divider == 0u) {
         return PL_SERIAL_ERR_UNSUPPORTED;
     }
     huart->Init.BaudRate = config->baud;
@@ -517,6 +522,8 @@ static pl_serial_status_t stm32_configure(void *ctx_, const pl_serial_config_t *
         ctx->error = huart->ErrorCode;
         return PL_SERIAL_ERR_IO;
     }
+    /* The HAL truncates before rounding and may select a divider with a larger deviation. */
+    huart->Instance->BRR = divider;
     ctx->char_size = wide ? sizeof(uint16_t) : sizeof(uint8_t);
     ctx->parity = config->parity;
     ctx->data_mask = config->data_bits == 7u ? 0x7Fu : 0xFFu;

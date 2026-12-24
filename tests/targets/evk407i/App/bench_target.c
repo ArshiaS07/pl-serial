@@ -636,11 +636,28 @@ static uint32_t test_config(bench_report_t *report)
         {.baud = 2800000u, .data_bits = 8u}, /* PCLK1 / 15, maximum is PCLK1 / 16 */
         {.baud = 2400000u, .data_bits = 8u}, /* nearest divider: 2.8% deviation */
     };
+    /* PCLK1 is 42 MHz. */
+    static const struct {
+        uint32_t baud;
+        uint32_t divider;
+    } rates[] = {
+        {9600u, 4375u},
+        {115200u, 365u},
+        {921600u, 46u}, /* 45.57 */
+        {2625000u, 16u},
+    };
     (void)report;
 
     port_stop();
     for (size_t i = 0; i < sizeof rejected / sizeof rejected[0]; ++i) {
         EXPECT(pl_serial_configure(&port, &rejected[i]) == PL_SERIAL_ERR_UNSUPPORTED);
+    }
+    EXPECT(HAL_RCC_GetPCLK1Freq() == 42000000u);
+    for (size_t i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
+        const pl_serial_config_t config = {.baud = rates[i].baud, .data_bits = 8u};
+
+        EXPECT(pl_serial_configure(&port, &config) == PL_SERIAL_OK);
+        EXPECT(huart3.Instance->BRR == rates[i].divider);
     }
     const uint32_t caps =
         PL_SERIAL_CAP_ERRORS | PL_SERIAL_CAP_RX_IDLE | PL_SERIAL_CAP_LINES | PL_SERIAL_CAP_RS485;
