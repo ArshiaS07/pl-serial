@@ -237,7 +237,7 @@ to be suspended for approx. 40 ms at 921600 baud or 340 ms at 115200 baud.
 
 | Property | Behavior |
 |---|---|
-| Baud rate | Up to 1/16 of the UART clock, deviation at most 1.5% |
+| Baud rate | Up to 1/16 of the UART clock, deviation at most 1.5%. Rejected, for example: 921600 baud with a UART clock of 16 MHz (2.1%) |
 | Frame formats | 7E, 7O, 8N, 8E, 8O, 9N with 1 or 2 stop bits |
 | RTS/CTS | Transmitter: if CTS is enabled in the generated configuration. Receiver: if a pin is assigned to RTS |
 | Modem lines | GPIO pins, active low; inputs report changes by external interrupt |
@@ -363,6 +363,22 @@ initialization function and `pl_serial_configure()` make the port usable again.
 
 Section and table numbers refer to the ATmega128A datasheet, 8151J.
 
+### Limitations
+
+| Limitation | Effect | Remedy |
+|---|---|---|
+| 115200 baud at 8 MHz | Rejected: the deviation of 3.5% causes reception errors | 76800 baud, or a crystal of 7.3728, 14.7456 or 16 MHz |
+| Deviation of 2.1%: 57600 baud at 8 MHz, 115200 baud at 16 MHz | Characters are corrupted if the peer is slower than permitted, see [Baud rate](#baud-rate). Errors at the peer are not counted by this port | Second stop bit, or a baud rate with a smaller deviation |
+| One interrupt per character | High CPU load at high baud rates, see [Interrupts](#interrupts) | 38400 baud, or transfers in one direction at a time |
+| Receive buffer of the USART holds two characters | Characters are lost if interrupts are disabled for too long, see [Interrupt latency](#interrupt-latency); counted as `OVERRUN` | Short interrupt handlers and callback |
+| No detection of an idle line | `RX_IDLE` is not reported | Timer of the application, restarted by the event `RX` |
+| No delays in RS-485 mode | The driver is enabled by the write that starts the transmission and disabled 26 to 31 us after the stop bit (measured at 8 MHz), later if other interrupts are being served | - |
+
+The backend has been tested on an ATmega128A at 8 MHz: USART1 with all frame
+formats at 38400 baud and with 8N1 from 1200 to 76800 baud, USART0 with 8N1 at
+38400 and 57600 baud. Operation at other clock frequencies has not been tested,
+only the selection of the baud rate divider.
+
 ### Interrupts
 
 | Interrupt | Action |
@@ -382,7 +398,16 @@ exit, measured at 8 MHz with `-Os`, without assertions and without a callback:
 | Data register empty | 332 | 42 us |
 
 A character occupies the CPU for the sum of both if data are transferred in both
-directions: approx. 37% of its time at 38400 baud and 74% at 76800 baud.
+directions:
+
+| Baud rate | Receive | Transmit | Both | Remaining time per character |
+|---|---|---|---|---|
+| 38400 | 21% | 16% | 37% | 164 us |
+| 57600 | 32% | 24% | 56% | 77 us |
+| 76800 | 42% | 32% | 74% | 34 us |
+
+The notification callback, other interrupts and the application share the
+remaining time.
 
 ### Interrupt latency
 
@@ -428,10 +453,20 @@ These values follow from the position of the samples and agree with measurements
 with 8 and 9 bits. Those for double speed are lower than in table 25-3. A slower
 transmitter is tolerated down to at least -3.3%.
 
-The deviations of both devices add up. At 57600 baud and 8 MHz, a peer with an
-exact baud rate or with the same deviation can be connected. Another AVR at
-double speed that deviates by -0.8% loses characters. This is prevented by a
-second stop bit, which increases the tolerance to 4% with 8 data bits.
+The deviations of both devices add up. If this device transmits 2.1% too fast,
+as at 57600 baud and 8 MHz, the baud rate of the peer may be lower than its
+nominal value by at most:
+
+| Data and parity bits | Peer with 16 samples per bit | Peer with 8 samples per bit |
+|---|---|---|
+| 8 | 1.7% | 0.4% |
+| 9 | 1.3% | 0.2% |
+| 10 | 1.0% | 0 |
+
+A peer with an exact baud rate or with the same deviation can therefore be
+connected. An AVR at 16 MHz and double speed deviates by -0.8% at 57600 baud and
+loses characters. A second stop bit prevents this: it increases the tolerance to
+4% with 8 data bits and 8 samples per bit.
 
 ### Flow control
 

@@ -17,8 +17,8 @@ Portable serial port library in C for microcontrollers and PCs.
 | ATmega128A (interrupts) | Available |
 | Windows (Win32) | Planned |
 
-The API is declared in `core/pl_serial.h`. Structure and semantics are
-described in [docs/design.md](docs/design.md).
+The API is declared in `core/pl_serial.h`. Structure, semantics and the
+limitations of each backend are described in [docs/design.md](docs/design.md).
 
 ## Usage
 

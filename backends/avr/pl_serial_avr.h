@@ -22,9 +22,12 @@
  *   flow control   RTS/CTS for the transmitter if an input is assigned to cts;
  *                  RTS/CTS for the receiver if a pin is assigned to rts
  *
- * With a clock of 8 MHz this includes 9600, 19200, 38400, 57600 and 76800 baud, but not 115200. At
- * 57600 baud the deviation is 2.1%, like that of 115200 baud at 16 MHz. The peer must then be more
- * accurate, or deviate in the same direction.
+ * With a clock of 8 MHz this includes 9600, 19200, 38400, 57600 and 76800 baud, but not 115200.
+ *
+ * At 57600 baud and 8 MHz, and at 115200 baud and 16 MHz, this device is 2.1% too fast. A peer that
+ * is slower than its nominal baud rate may then receive corrupted characters, which are not counted
+ * here. Peers with 8 samples per bit tolerate 0.4% with 8N1 and 0.2% with 8E1, those with 16
+ * samples 1.7% and 1.3%. Two stop bits increase the tolerance.
  *
  * Capabilities:
  *
@@ -43,6 +46,9 @@
  * two character times, 520 us at 38400 baud. This includes the time of the notification callback
  * and of all other interrupt handlers. The interrupt vectors must not be interruptible
  * (ISR_NOBLOCK).
+ *
+ * CPU load: at 8 MHz, transfers in both directions occupy 37% of the CPU time at 38400 baud and 74%
+ * at 76800 baud, without the time of the notification callback.
  *
  * Receive flow control: RTS is released when less than a quarter of the receive ring is free and
  * asserted when half of it is free. The ring must hold at least 64 characters, otherwise
