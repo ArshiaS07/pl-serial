@@ -20,6 +20,28 @@ static void test_open_failure(void)
     PL_CHECK_EQ(ctx.error, ENOTTY);
 }
 
+/* The device is locked while the port is open, also if another program has opened it before. */
+static void test_open_locked(void)
+{
+    posix_port_t      p;
+    pl_serial_posix_t second;
+    char              path[64] = "";
+
+    set_up(&p);
+    PL_CHECK_EQ(ptsname_r(p.peer, path, sizeof path), 0);
+    PL_CHECK_EQ(pl_serial_posix_open(&second, path), PL_SERIAL_ERR_IO);
+    PL_CHECK_EQ(second.error, EBUSY);
+
+    pl_serial_posix_close(&p.ctx);
+    const int other = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    PL_CHECK(other >= 0);
+    PL_CHECK_EQ(pl_serial_posix_open(&p.ctx, path), PL_SERIAL_OK);
+    pl_serial_posix_close(&p.ctx);
+    PL_CHECK_EQ(pl_serial_posix_open(&p.ctx, path), PL_SERIAL_OK);
+    (void)close(other);
+    tear_down(&p);
+}
+
 static void test_pty_caps(void)
 {
     static posix_port_t p;
@@ -586,6 +608,7 @@ static void test_full_duplex(void)
 int main(void)
 {
     test_open_failure();
+    test_open_locked();
     test_pty_caps();
     test_configure_baud_and_stop_bits();
     test_configure_unsupported();

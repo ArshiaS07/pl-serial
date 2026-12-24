@@ -212,6 +212,7 @@ is reported. `RX_IDLE` requires `PL_SERIAL_CAP_RX_IDLE`.
 | XON/XOFF | Per direction (`IXON`, `IXOFF`) |
 | DTR/DSR | Not supported |
 | DTR and RTS on open | Asserted by the kernel |
+| Second program on the same device | Refused (`EBUSY`), except with `CAP_SYS_ADMIN` or if it was first |
 | Characters with parity or framing errors | Read as 0 |
 | Full receive ring, no receive flow control | Excess characters are discarded and counted as `RX_FULL` |
 | Full receive ring, receive flow control | Characters remain in the kernel, which pauses the peer |

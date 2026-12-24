@@ -699,7 +699,9 @@ pl_serial_status_t pl_serial_posix_open(pl_serial_posix_t *ctx, const char *path
     (void)pthread_mutex_init(&ctx->lock, NULL); /* cannot fail with default attributes on Linux */
 
     ctx->fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-    if (ctx->fd < 0 || !make_raw(ctx->fd) || !make_wake_pipe(ctx)) {
+    /* Locked before the settings are changed. */
+    if (ctx->fd < 0 || ioctl(ctx->fd, TIOCEXCL) != 0 || !make_raw(ctx->fd) ||
+        !make_wake_pipe(ctx)) {
         const pl_serial_status_t status = io_error(ctx);
         pl_serial_posix_close(ctx);
         return status;
@@ -714,6 +716,10 @@ void pl_serial_posix_close(pl_serial_posix_t *ctx)
 
     int *const fds[] = {&ctx->fd, &ctx->wake[0], &ctx->wake[1]};
 
+    /* The lock belongs to the device and otherwise remains while any other program has it open. */
+    if (ctx->fd >= 0) {
+        (void)ioctl(ctx->fd, TIOCNXCL);
+    }
     for (size_t i = 0; i < sizeof fds / sizeof fds[0]; ++i) {
         if (*fds[i] >= 0) {
             (void)close(*fds[i]);

@@ -34,6 +34,11 @@
  * in the device. One PL_SERIAL_COUNT_OVERRUN is then counted, whether or not the driver reports a
  * loss.
  *
+ * The device is locked while it is open (TIOCEXCL): a further open() by any program fails with
+ * EBUSY. Otherwise, each program would receive a part of the data without an indication. The lock
+ * does not affect programs that have opened the device before, and processes with the capability
+ * CAP_SYS_ADMIN, such as services running as root (TIOCEXCL(2const)).
+ *
  * Linux asserts DTR and RTS when the device is opened. pl_serial_tx_idle() reports the state of the
  * driver's output queue and does not cover characters buffered in a USB adapter.
  */
@@ -75,12 +80,13 @@ typedef struct {
 extern const pl_serial_backend_t pl_serial_posix;
 
 /**
- * @brief Opens a terminal device.
+ * @brief Opens and locks a terminal device.
  *
  * @param[out] ctx   Backend context.
  * @param      path  Device path, for example "/dev/ttyUSB0".
  * @retval PL_SERIAL_OK      Device opened.
- * @retval PL_SERIAL_ERR_IO  Open failed. ctx->error holds errno and the context is closed.
+ * @retval PL_SERIAL_ERR_IO  Open failed. ctx->error holds errno and the context is closed. EBUSY:
+ *                           the device is locked by another port or program.
  */
 pl_serial_status_t pl_serial_posix_open(pl_serial_posix_t *ctx, const char *path);
 
