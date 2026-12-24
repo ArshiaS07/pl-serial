@@ -44,10 +44,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        target: [evk407i, atmega128a, uno]
         preset: [Debug, Release]
+        exclude:
+          - target: uno
+            preset: Debug
     defaults:
       run:
-        working-directory: tests/targets/evk407i
+        working-directory: tests/targets/${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,6 +59,6 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build gcc-arm-none-eabi
+          sudo apt-get install -y ninja-build gcc-arm-none-eabi gcc-avr avr-libc
       - run: cmake --preset ${{ matrix.preset }}
       - run: cmake --build --preset ${{ matrix.preset }}

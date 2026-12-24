@@ -128,7 +128,7 @@ Dependencies are included as submodules; clone with `--recurse-submodules`.
 cmake --workflow --preset host
 ```
 
-### Hardware tests
+### Hardware tests: STM32
 
 The STM32 backend is tested on an EVK407I board (STM32F407) connected to a
 serial adapter: PC10 (TX), PC11 (RX) and GND, 3.3 V levels. The test bench
@@ -149,6 +149,46 @@ build/host/tests/bench/pl_serial_bench /dev/ttyUSB0 600    # plus 10 min echo
 The adapter must support 921600 baud and mark and space parity, for example a
 CP2102. The project in `tests/targets/evk407i` is generated with STM32CubeMX
 6.18.1 from `evk407i.ioc`; the test firmware is in `App/`.
+
+### Hardware tests: ATmega128A
+
+The AVR backend is tested on an ATmega128A with an 8 MHz crystal. USART1 is
+connected to an Arduino Uno, which generates frames, errors and line levels
+independently of this library. Both boards use 5 V levels:
+
+| ATmega128A | Uno | Function |
+|---|---|---|
+| PD3 (TXD1) | D0 | Data |
+| PD2 (RXD1) | D1 | Data |
+| PC0 | D2 | RTS |
+| PE4 (INT4) | D3 | CTS |
+| PC3 | D4 | DTR, RS-485 driver enable |
+| PE5 (INT5) | D5 | DSR |
+| PE6 (INT6) | D6 | DCD |
+| PE7 (INT7) | D7 | RI |
+| PE1 (TXD0) | - | Results, to the RX pin of a serial adapter |
+| GND | GND | Common ground, also of the adapter |
+
+The Uno is programmed through its boot loader. PD3 drives the same pin of the
+Uno as its USB interface, so the ATmega128A must be held in reset or erased
+meanwhile. The fuses of the ATmega128A select the crystal, enable the brown-out
+detector at 2.7 V and disable the ATmega103 compatibility mode (low 0xBF,
+extended 0xFF).
+
+```sh
+cd tests/targets/uno
+cmake --preset Release && cmake --build --preset Release
+avrdude -c arduino -p m328p -P /dev/ttyACM0 -b 115200 -D \
+    -U flash:w:build/Release/peer.hex:i
+cd ../atmega128a
+cmake --preset Release && cmake --build --preset Release
+stty -F /dev/ttyUSB0 38400 raw -echo && cat /dev/ttyUSB0 &   # results
+avrdude -c usbasp -p m128a -B 187.5kHz \
+    -U flash:w:build/Release/bench_target.hex:i
+```
+
+The tests start after programming and after every reset, and take approx. 1 min.
+The last line of the output is the number of failed tests.
 
 ### Checks
 
