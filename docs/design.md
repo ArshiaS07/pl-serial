@@ -341,6 +341,21 @@ as there is space and counted as `RX_FULL` otherwise.
   UART. With the initial output level high, the peer is paused until the port is
   started.
 
+### Transmit flow control
+
+The UART checks CTS before every character. While CTS is released, the present
+character is completed and up to two more remain in the UART. They cannot be
+withdrawn:
+
+- After `pl_serial_tx_discard()`, the transmitter is reported as idle once they
+  have been transmitted, that is after the peer has asserted CTS.
+- After `pl_serial_stop()`, they are transmitted when CTS is asserted, even if
+  the port has been configured and started again in the meantime. They then
+  precede the new characters. `HAL_UART_DeInit()` does not prevent this, but a
+  reset of the UART between `pl_serial_stop()` and `pl_serial_configure()` does,
+  for example `__HAL_RCC_USART3_FORCE_RESET()` followed by
+  `__HAL_RCC_USART3_RELEASE_RESET()`.
+
 ### Stopping and releasing the UART
 
 `pl_serial_stop()` ends the transfers and leaves the UART initialized. To

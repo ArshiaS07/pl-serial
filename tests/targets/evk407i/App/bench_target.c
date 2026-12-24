@@ -1261,6 +1261,151 @@ static uint32_t test_lines(bench_report_t *report)
     return 0u;
 }
 
+/*
+ * CTS of USART3 on PD11 (alternate function 7), driven by the pull resistors. On the board, the pin
+ * is only connected to an address input of the NAND flash, which is not selected.
+ */
+static void cts_drive(bool asserted)
+{
+    input_drive(GPIOD, GPIO_PIN_11, !asserted);
+}
+
+/* Reads count characters of the sequence 0, 1, 2 ... */
+static bool sequence_received(size_t count)
+{
+    uint8_t c;
+
+    if (pl_serial_rx_count(&port) != count) {
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (pl_serial_read(&port, &c, 1u) != 1u || c != (uint8_t)i) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static uint32_t cts_transfers(void)
+{
+    enum { COUNT = 200, ROUNDS = 100, CHAR_US = 87, HELD = 2 /* data and shift register */ };
+    const pl_serial_config_t config = {
+        .baud = 115200u, .data_bits = 8u, .flow_tx = PL_SERIAL_FLOW_RTS_CTS};
+    uint8_t data[COUNT];
+
+    for (size_t i = 0; i < COUNT; ++i) {
+        data[i] = (uint8_t)i;
+    }
+    /* Released before the write: nothing is transmitted. */
+    cts_drive(false);
+    EXPECT(port_run_loopback(&config) == PL_SERIAL_OK);
+    EXPECT(pl_serial_write_all(&port, data, COUNT));
+    HAL_Delay(5u);
+    EXPECT(pl_serial_rx_count(&port) == 0u);
+    EXPECT(!pl_serial_tx_idle(&port));
+    cts_drive(true);
+    EXPECT(wait_tx_idle(50u));
+    wait_us(CHAR_US);
+    EXPECT(sequence_received(COUNT));
+
+    /* Released at different times of a character: the present one is completed, none is lost. */
+    for (uint32_t i = 0; i < ROUNDS; ++i) {
+        events_clear();
+        EXPECT(pl_serial_write_all(&port, data, COUNT));
+        wait_us(20u * CHAR_US + i);
+        const size_t at_release = pl_serial_rx_count(&port);
+
+        cts_drive(false);
+        wait_us(2u * CHAR_US);
+        const size_t stopped = pl_serial_rx_count(&port);
+
+        EXPECT(stopped - at_release <= 2u);
+        HAL_Delay(1u);
+        EXPECT(pl_serial_rx_count(&port) == stopped);
+        EXPECT(!pl_serial_tx_idle(&port) && event_count(PL_SERIAL_EVENT_TX_IDLE) == 0u);
+        cts_drive(true);
+        EXPECT(wait_tx_idle(50u));
+        wait_us(CHAR_US);
+        EXPECT(event_count(PL_SERIAL_EVENT_TX_IDLE) == 1u);
+        EXPECT(sequence_received(COUNT));
+    }
+
+    /* Discard while paused: the characters held by the UART are transmitted after the pause. */
+    events_clear();
+    EXPECT(pl_serial_write_all(&port, data, COUNT));
+    wait_us(20u * CHAR_US);
+    cts_drive(false);
+    wait_us(2u * CHAR_US);
+    const size_t stopped = pl_serial_rx_count(&port);
+
+    pl_serial_tx_discard(&port);
+    HAL_Delay(1u);
+    EXPECT(pl_serial_rx_count(&port) == stopped);
+    EXPECT(!pl_serial_tx_idle(&port));
+    cts_drive(true);
+    EXPECT(wait_tx_idle(5u));
+    wait_us(CHAR_US);
+    EXPECT(event_count(PL_SERIAL_EVENT_TX_IDLE) == 1u);
+    const size_t completed = pl_serial_rx_count(&port);
+
+    EXPECT(completed > stopped && completed <= stopped + HELD);
+    EXPECT(sequence_received(completed));
+
+    /*
+     * Stop while paused: the same, although the port has been configured and started again. Only a
+     * reset of the UART removes the characters.
+     */
+    for (uint32_t i = 0; i < 2u; ++i) {
+        const bool reset = i == 1u;
+
+        EXPECT(pl_serial_write_all(&port, data, COUNT));
+        wait_us(20u * CHAR_US);
+        cts_drive(false);
+        wait_us(2u * CHAR_US);
+        pl_serial_stop(&port);
+        if (reset) {
+            __HAL_RCC_USART3_FORCE_RESET();
+            __HAL_RCC_USART3_RELEASE_RESET();
+        }
+        EXPECT(port_run_loopback(&config) == PL_SERIAL_OK);
+        HAL_Delay(1u);
+        EXPECT(pl_serial_rx_count(&port) == 0u);
+        cts_drive(true);
+        HAL_Delay(1u);
+        const size_t held = pl_serial_rx_count(&port);
+
+        EXPECT(reset ? held == 0u : held >= 1u && held <= HELD);
+        pl_serial_rx_discard(&port);
+    }
+    EXPECT(pl_serial_write_all(&port, data, COUNT));
+    EXPECT(wait_tx_idle(50u));
+    wait_us(CHAR_US);
+    EXPECT(sequence_received(COUNT));
+    EXPECT(no_errors());
+    return 0u;
+}
+
+static uint32_t test_cts(bench_report_t *report)
+{
+    GPIO_InitTypeDef pin = {.Pin = GPIO_PIN_11,
+                            .Mode = GPIO_MODE_AF_PP,
+                            .Pull = GPIO_PULLUP,
+                            .Alternate = GPIO_AF7_USART3};
+    (void)report;
+
+    __HAL_RCC_GPIOD_CLK_ENABLE();
+    HAL_GPIO_Init(GPIOD, &pin);
+    port_stop();
+    huart3.Init.HwFlowCtl = UART_HWCONTROL_CTS; /* as generated if CTS is enabled */
+    const uint32_t line = port_init_default() == PL_SERIAL_OK ? cts_transfers() : __LINE__;
+
+    port_stop();
+    HAL_GPIO_DeInit(GPIOD, GPIO_PIN_11);
+    huart3.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+    EXPECT(port_init_default() == PL_SERIAL_OK);
+    return line;
+}
+
 static bool rts_asserted(void)
 {
     wait_us(1u); /* output and input stage of the pin */
@@ -2312,23 +2457,15 @@ static void control_run(void)
 void bench_target_run(void)
 {
     static const self_test_t self_tests[] = {
-        [BENCH_TEST_CONFIG] = test_config,
-        [BENCH_TEST_QUIET] = test_quiet,
-        [BENCH_TEST_LOOPBACK] = test_loopback,
-        [BENCH_TEST_FULL] = test_full_9_bits,
-        [BENCH_TEST_POLL] = test_poll,
-        [BENCH_TEST_PREEMPT] = test_preemption,
-        [BENCH_TEST_FLAGS] = test_flags,
-        [BENCH_TEST_DISCARD] = test_discard,
-        [BENCH_TEST_RESTART] = test_restart,
-        [BENCH_TEST_TX_IDLE] = test_tx_idle,
-        [BENCH_TEST_LINES] = test_lines,
-        [BENCH_TEST_FLOW] = test_flow,
-        [BENCH_TEST_RS485] = test_rs485,
-        [BENCH_TEST_FAULT] = test_fault,
-        [BENCH_TEST_DISCARDS] = test_discard_twice,
-        [BENCH_TEST_RANDOM] = test_random,
-        [BENCH_TEST_DELAY] = test_delayed_write,
+        [BENCH_TEST_CONFIG] = test_config,     [BENCH_TEST_QUIET] = test_quiet,
+        [BENCH_TEST_LOOPBACK] = test_loopback, [BENCH_TEST_FULL] = test_full_9_bits,
+        [BENCH_TEST_POLL] = test_poll,         [BENCH_TEST_PREEMPT] = test_preemption,
+        [BENCH_TEST_FLAGS] = test_flags,       [BENCH_TEST_DISCARD] = test_discard,
+        [BENCH_TEST_RESTART] = test_restart,   [BENCH_TEST_TX_IDLE] = test_tx_idle,
+        [BENCH_TEST_LINES] = test_lines,       [BENCH_TEST_CTS] = test_cts,
+        [BENCH_TEST_FLOW] = test_flow,         [BENCH_TEST_RS485] = test_rs485,
+        [BENCH_TEST_FAULT] = test_fault,       [BENCH_TEST_DISCARDS] = test_discard_twice,
+        [BENCH_TEST_RANDOM] = test_random,     [BENCH_TEST_DELAY] = test_delayed_write,
         [BENCH_TEST_CALLBACK] = test_callback,
     };
     static bench_request_t request;

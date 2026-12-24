@@ -45,6 +45,9 @@
  * waits for k characters before it reads requires a ring of k + 2 n characters. RTS is released
  * while the port is stopped and after a fault.
  *
+ * Transmit flow control: up to two characters remain in the UART while CTS is released. They are
+ * transmitted when CTS is asserted, also after pl_serial_tx_discard() or pl_serial_stop().
+ *
  * pl_serial_stop() ends both transfers. The UART remains initialized and the port can be started or
  * configured again at any time. To release the UART, stop the port and call HAL_UART_DeInit(). To
  * use the port again, call the generated initialization function and pl_serial_configure().
