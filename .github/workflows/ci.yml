@@ -23,17 +23,25 @@ jobs:
       fail-fast: false
       matrix:
         preset: [host, host-clang, host-tsan, cortex-m4, avr, avr-sim, tidy]
+        include:
+          - { preset: cortex-m4, packages: gcc-arm-none-eabi }
+          - { preset: avr, packages: gcc-avr avr-libc }
+          - { preset: avr-sim, packages: gcc-avr avr-libc simavr }
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      - uses: astral-sh/setup-uv@v10.4.2
-        with:
-          enable-cache: false
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build gcc-arm-none-eabi gcc-avr avr-libc simavr
+          sudo apt-get install -y ninja-build ${{ matrix.packages }}
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: matrix.preset == 'tidy'
+        with:
+          enable-cache: false
+      - name: clang-tidy
+        if: matrix.preset == 'tidy'
+        run: |
           uv tool install clang-tidy==22.1.8
           uv tool dir --bin >> "$GITHUB_PATH"
       - run: cmake --workflow --preset ${{ matrix.preset }}
@@ -49,6 +57,10 @@ jobs:
         exclude:
           - target: uno
             preset: Debug
+        include:
+          - { target: evk407i, packages: gcc-arm-none-eabi }
+          - { target: atmega128a, packages: gcc-avr avr-libc }
+          - { target: uno, packages: gcc-avr avr-libc }
     defaults:
       run:
         working-directory: tests/targets/${{ matrix.target }}
@@ -59,6 +71,6 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build gcc-arm-none-eabi gcc-avr avr-libc
+          sudo apt-get install -y ninja-build ${{ matrix.packages }}
       - run: cmake --preset ${{ matrix.preset }}
       - run: cmake --build --preset ${{ matrix.preset }}
